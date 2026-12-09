@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -8,8 +8,10 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.IO;
+using System.Globalization;
 using System.Drawing.Drawing2D;
 using Animation;
+using FDEMPackingViewer;
 
 namespace PlotFDEM
 {
@@ -28,44 +30,112 @@ namespace PlotFDEM
         protected float RightLimit;
         protected Color boundaryColor = Color.Red;
 
-        public PackPlot()
+        private PackingView? sharedViewer;
+        private PackingBounds? plotCell;
+        private int? primaryFiberCount;
+
+        public PackPlot() : this(useSharedViewer: true)
         {
-            //add an open dialogue box
-            OpenFileDialog openFldr = new OpenFileDialog();
-            openFldr.Title = "Select Pack File to Read From";
-            openFldr.Filter = "CSV Files (*.csv*)|*.csv*";
-            openFldr.FilterIndex = 2;
-            openFldr.RestoreDirectory = true;
+        }
 
-            // Show open file dialog box
-            DialogResult result = openFldr.ShowDialog();
+        internal PackPlot(string packingPath) : this(useSharedViewer: true, packingPath)
+        {
+        }
 
-            // Process open file dialog box results
-            if (result == DialogResult.OK)
+        protected PackPlot(bool useSharedViewer, string? packingPath = null)
+        {
+            bool openWindow = packingPath == null;
+            if (packingPath == null)
             {
-
-                //try {
-                fileName = Path.GetFileNameWithoutExtension(openFldr.FileName);
-                ReadFile(openFldr.FileName);
-
+                using var picker = new OpenFileDialog
+                {
+                    Title = "Select File to Plot",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    RestoreDirectory = true
+                };
+                if (picker.ShowDialog() != DialogResult.OK)
+                {
+                    Dispose();
+                    return;
+                }
+                packingPath = picker.FileName;
             }
 
+            fileName = Path.GetFileNameWithoutExtension(packingPath);
+            ReadFile(packingPath);
             InitializeComponent();
 
-            packingPanel.Paint += new System.Windows.Forms.PaintEventHandler(this.packingPanelPaint);
-            packingPanel.MouseWheel += new System.Windows.Forms.MouseEventHandler(this.packingPanelMouseWheelScroll);
-            packingPanel.MouseClick += new System.Windows.Forms.MouseEventHandler(this.packingPanelMouseClick);
-            packingPanel.MouseEnter += new EventHandler(PackingPanelMouseEnter);
+            if (useSharedViewer)
+            {
+                sharedViewer = new PackingView { Dock = DockStyle.Fill };
+                packingPanel.Controls.Add(sharedViewer);
+                UpdateSharedViewer();
+            }
+            else
+            {
+                packingPanel.Paint += packingPanelPaint;
+                packingPanel.MouseWheel += packingPanelMouseWheelScroll;
+                packingPanel.MouseClick += packingPanelMouseClick;
+                packingPanel.MouseEnter += PackingPanelMouseEnter;
 
-            LowerLimit = boundary.Corners[0].Y;
-            UpperLimit = boundary.Corners[2].Y;
-            LeftLimit = boundary.Corners[0].X;
-            RightLimit = boundary.Corners[2].X;
+                LowerLimit = boundary.Corners[0].Y;
+                UpperLimit = boundary.Corners[2].Y;
+                LeftLimit = boundary.Corners[0].X;
+                RightLimit = boundary.Corners[2].X;
+                PanelMethods.ZoomToFit(packingPanel, ref scaleFactor, ref translateX, ref translateY,
+                    LeftLimit, LowerLimit, RightLimit, UpperLimit);
+            }
 
-            PanelMethods.ZoomToFit(packingPanel, ref scaleFactor, ref translateX, ref translateY, LeftLimit, LowerLimit, RightLimit, UpperLimit);
+            if (openWindow)
+            {
+                Show();
+                Focus();
+            }
+        }
 
-            Show();
-            this.Focus();
+        private void UpdateSharedViewer()
+        {
+            if (sharedViewer == null)
+                return;
+
+            var circles = lFibers.Select(fiber => new PackingCircle(fiber.Position[0], fiber.Position[1], fiber.Radius))
+                .ToArray();
+
+            // The generator writes primary fibers first, then the periodic copies.
+            if (primaryFiberCount is int count)
+            {
+                for (int i = count; i < circles.Length; i++)
+                    circles[i] = circles[i] with { IsProjected = true };
+            }
+            else if (plotCell is { Width: > 0, Height: > 0 } bounds)
+            {
+                PackingCircle[] primary = circles.Where(bounds.ContainsCenter).ToArray();
+                for (int i = 0; i < circles.Length; i++)
+                {
+                    PackingCircle circle = circles[i];
+                    if (bounds.ContainsCenter(circle))
+                        continue;
+
+                    double y = WrapOutside(circle.Y, bounds.Y, bounds.Width);
+                    double z = WrapOutside(circle.Z, bounds.Z, bounds.Height);
+                    bool matches = primary.Any(fiber => fiber.Radius == circle.Radius &&
+                        Math.Abs(fiber.Y - y) < bounds.Width * 1e-6 &&
+                        Math.Abs(fiber.Z - z) < bounds.Height * 1e-6);
+                    circles[i] = circle with { IsProjected = matches };
+                }
+            }
+
+            sharedViewer.SetPacking(plotCell, circles);
+        }
+
+        private static double WrapOutside(double position, double start, double length)
+        {
+            double relative = position - start;
+            if (relative >= 0 && relative <= length)
+                return position;
+
+            double remainder = relative % length;
+            return start + (remainder < 0 ? remainder + length : remainder);
         }
 
         public virtual void ReadFile(string sFileName)
@@ -73,6 +143,8 @@ namespace PlotFDEM
 
             #region initiation stuff
             lFibers = new List<SimpleFiber>();
+            plotCell = null;
+            primaryFiberCount = null;
 
             dataRead = new StreamReader(sFileName);
 
@@ -118,6 +190,8 @@ namespace PlotFDEM
                 {
                     boundary = new SimpleBoundary(Convert.ToDouble(temp[0]), Convert.ToDouble(temp[1]), Convert.ToDouble(temp[2]),
                     Convert.ToDouble(temp[3]), Convert.ToDouble(temp[4]), Convert.ToDouble(temp[5]));
+                    plotCell = new PackingBounds(Convert.ToDouble(temp[1]), Convert.ToDouble(temp[2]),
+                        Convert.ToDouble(temp[4]), Convert.ToDouble(temp[5]));
                 }
             }
             catch (Exception)
@@ -139,7 +213,19 @@ namespace PlotFDEM
             
             
 
+            while (dataRead.ReadLine() is { } footer)
+            {
+                if (footer.Trim() == "*Primary Fiber Count" &&
+                    int.TryParse(dataRead.ReadLine(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) &&
+                    count > 0 && count <= lFibers.Count)
+                {
+                    primaryFiberCount = count;
+                    break;
+                }
+            }
+
             dataRead.Close();
+            UpdateSharedViewer();
         }
 
         void packingPanelPaint(object sender, PaintEventArgs e)
@@ -240,7 +326,7 @@ namespace PlotFDEM
     {
 
         public double[] Position;
-        double Radius;
+        public double Radius { get; }
         public int fiberIndex;
 
 

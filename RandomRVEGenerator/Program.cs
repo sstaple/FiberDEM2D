@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.Windows.Forms;
 using System.IO;
@@ -6,6 +6,8 @@ using System.Threading;
 using System.Globalization; //to set the language
 using System.Threading.Tasks;
 using FDEMCore;
+
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("windows7.0")]
 
 namespace RandomRVEGenerator
 {
@@ -20,35 +22,10 @@ namespace RandomRVEGenerator
 			//This is to get rid of issues I had in germany...
 			Thread.CurrentThread.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
 
-			//If no arguments are passed...
 			if (args.Length == 0)
 			{
-				//add an open dialogue box
-				OpenFileDialog openFldr = new OpenFileDialog()
-				{
-					Title = "Select File to Read From",
-					Filter = "TXT Files (*.txt*)|*.txt*",
-					FilterIndex = 2,
-					RestoreDirectory = true,
-					//InitialDirectory = Directory.GetCurrentDirectory()
-				};
-
-				if (openFldr.ShowDialog() == DialogResult.OK)
-				{
-					try
-					{
-						string fullFileName = openFldr.FileName;
-						string dirName = System.IO.Path.GetDirectoryName(openFldr.FileName); ;
-						string sFileName = System.IO.Path.GetFileName(openFldr.FileName);
-						RandomRVEGeneratorInputFile myInputFile = new RandomRVEGeneratorInputFile(sFileName, dirName);
-						myInputFile.Initiate();
-						MessageBox.Show("Congratulations, your run is finished.  I hope it was successful.");
-					}
-					catch (Exception ex)
-					{
-						MessageBox.Show(ex.ToString());
-					}
-				}
+				ApplicationConfiguration.Initialize();
+				Application.Run(new GeneratorForm(RunJournal.FilePath));
 			}
 			//If arguments are given when the .exe is called
 			else

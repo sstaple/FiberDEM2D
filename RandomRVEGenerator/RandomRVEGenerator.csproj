@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>WinExe</OutputType>
@@ -44,5 +44,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\FDEMCore\FDEMCore.csproj" />
+    <ProjectReference Include="..\Fiber2DRVEMetrics\Fiber2DRVEMetrics.csproj" />
+    <ProjectReference Include="..\FDEMPackingViewer\FDEMPackingViewer.csproj" />
   </ItemGroup>
 </Project>

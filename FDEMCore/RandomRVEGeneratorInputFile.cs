@@ -1,4 +1,4 @@
-﻿
+
 using FDEMCore.FxTMesh;
 using FDEMCore.FxTMesh.Meshing;
 using FxTMeshGenerator.IO;
@@ -37,49 +37,9 @@ namespace FDEMCore
 		#region Public Methods
 		protected override void ReadInputFile()
 		{
-			#region Initial stuff
-			FiberParameters fiberParams = new FiberParameters(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0);
-			Packing = new RandomPack(0, 0, fiberParams);
-			OutputParameters outParams = new OutputParameters(dirName, false, false, false, false);
-			string[] temp;
-			double Vf, r;
-			int nRows, nRepetitions = -1;
-			#endregion
-
-			//Get the first inputs.  These are a must, and must be in order!!
-			temp = NextLine();
-
-			r = Convert.ToDouble(temp[1]);
-			temp = NextLine();
-
-			Vf = Convert.ToDouble(temp[1]);
-			temp = NextLine();
-
-			nRows = Convert.ToInt32(temp[1]);
-			temp = NextLine();
-
-			nRepetitions = Convert.ToInt32(temp[1]);
-			temp = NextLine();
-
-			//Now make the first random packing
-			fiberParams = new FiberParameters(r, 1.0, 1.0, 1.0, 1.0, 0.3, 0.0);
-			Packing = new RandomPack(nRows, Vf, fiberParams);
-
-			//Now go through all of the optional arguments
-			while (temp[0] != "*END")
-			{
-                if (CheckForMeshingOptions(temp))
-                {
-                    //if it was a meshing option, then we don't want to try to read it as a packing option, so just move on to the next line
-                    temp = NextLine();
-                    continue;
-                }
-                RandomPack.ReadAndSetRandomPackingOptions(temp, Packing);
-				temp = NextLine();
-			}
-
-
+			(_, int nRepetitions) = ReadPackingSettings(ReadSettingLine);
 			dataRead.Close();
+			OutputParameters outParams = new OutputParameters(dirName, false, false, false, false);
 
             //Now just run them....
             for (int i = 0; i < nRepetitions; i++)
@@ -117,6 +77,79 @@ namespace FDEMCore
 		#endregion
 
 		#region Private Methods
+        private string[] ReadSettingLine()
+        {
+            string[] parts;
+            do
+            {
+                parts = NextLine();
+            }
+            while (Array.TrueForAll(parts, string.IsNullOrWhiteSpace));
+
+            return parts;
+        }
+
+        private (double Radius, int Repetitions) ReadPackingSettings(Func<string[]> nextLine)
+        {
+            // The four required settings are positional in the original input format.
+            double radius = Convert.ToDouble(nextLine()[1]);
+            double volumeFraction = Convert.ToDouble(nextLine()[1]);
+            int rows = Convert.ToInt32(nextLine()[1]);
+            int repetitions = Convert.ToInt32(nextLine()[1]);
+            var fiberParameters = new FiberParameters(radius, 1.0, 1.0, 1.0, 1.0, 0.3, 0.0);
+            Packing = new RandomPack(rows, volumeFraction, fiberParameters);
+
+            for (string[] parts = nextLine(); parts[0] != "*END"; parts = nextLine())
+            {
+                if (!CheckForMeshingOptions(parts))
+                    RandomPack.ReadAndSetRandomPackingOptions(parts, Packing);
+            }
+
+            return (radius, repetitions);
+        }
+
+        internal RandomRVEGenerationOptions ReadOptions(Func<string[]> nextLine)
+        {
+            var (radius, repetitions) = ReadPackingSettings(nextLine);
+            var fibers = Packing.FiberParams as FiberMultipleRadiiParameters;
+            return new RandomRVEGenerationOptions
+            {
+                FiberRadius = radius,
+                FiberVolumeFraction = Packing.FVolFraction,
+                NRows = Packing.NRows,
+                NRepetitions = repetitions,
+                MultipleRadii = fibers?.CopyRadii(),
+                MultipleRadiiPercentages = fibers?.CopyPercentages(),
+                MinSpacingBetweenFibers = Packing.minSpacingBetweenFibers,
+                NFibersPerSquare = Packing.nFibersPerSquare,
+                SquareMargin = Packing.squareMargin,
+                RVEHOverW = Packing.RVEHOverW,
+                RVEThickness = Packing.RVEThickness,
+                ContactDampingCoeff = Packing.contactDampingCoeff,
+                GlobalDampingCoeff = Packing.globalDampingCoeff,
+                IncreasingDampingCoeff = Packing.increasingDampingCoeff,
+                PerKETol = Packing.perKETol,
+                NMaxSteps = Packing.nMaxSteps,
+                NUndampedSteps = Packing.nUndampedSteps,
+                IsNRowsActuallyNFibers = Packing.isNRowsActuallyNFibers,
+                DoNotAllowOverlaps = Packing.doNotAllowOverlaps,
+                MinSpacingBetweenFiberAndSolidBoundary = Packing.minSpacingBetweenFiberAndSolidBoundary,
+                SolidBoundaryY = Packing.BoundaryTypes[1] == BoundaryType.Solid,
+                SolidBoundaryZ = Packing.BoundaryTypes[2] == BoundaryType.Solid
+            };
+        }
+
+        internal RandomRVEFileOptions ReadFileOptions() => new()
+        {
+            SaveResults = Packing.saveResults,
+            SaveFinalPositions = Packing.saveFinalPositions,
+            SaveFinalPositionsWithoutProjections = Packing.saveFinalPositionsWithoutProjections,
+            SaveVfStatistics = Packing.saveVfStatistics,
+            SaveConnectionPlot = Packing.saveConnectionPlot,
+            MeshFamily = createFxTMesh ? elConfig : null,
+            CrossPlyThickness = isCrossPly ? crossPlyThickness : null
+        };
+
 		private bool CheckForMeshingOptions(string[] sInputs)
 		{
 			bool wasMeshingOption = false;

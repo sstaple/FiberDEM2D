@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -39,6 +39,7 @@
   <ItemGroup>
     <ProjectReference Include="..\animation\animation\Animation.csproj" />
     <ProjectReference Include="..\FDEMConsole\FDEMConsole.csproj" />
+    <ProjectReference Include="..\FDEMPackingViewer\FDEMPackingViewer.csproj" />
   </ItemGroup>
 
 </Project>

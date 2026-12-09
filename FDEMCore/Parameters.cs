@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Created by SharpDevelop.
  * User: Scott
  * Date: 4/16/2015
@@ -278,6 +278,9 @@ namespace FDEMCore
 		#region Public Members
 		protected double[] radii;
 		protected double[] percentRadii;
+
+        internal double[] CopyRadii() => (double[])radii.Clone();
+        internal double[] CopyPercentages() => (double[])percentRadii.Clone();
         Random myRanNumber;
 
 		public override double R {

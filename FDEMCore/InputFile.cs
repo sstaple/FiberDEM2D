@@ -707,16 +707,11 @@ namespace FDEMCore
 				return pushedBackLines.Pop();
 			}
 
-			char[] charsToTrim = {',', '.', ' '};
-
-			string tempLine = dataRead.ReadLine();
-			tempLine = tempLine.Replace(" ", ""); //Get rid of empty spaces
-
-			tempLine = tempLine.TrimEnd(charsToTrim);
-			string[] temp = tempLine.Split('\t');
-
-			return temp;
+			return SplitInputLine(dataRead.ReadLine());
 		}
+
+		internal static string[] SplitInputLine(string line) =>
+			line.Replace(" ", "").TrimEnd(',', '.', ' ').Split('\t');
 
 		#endregion
 	}

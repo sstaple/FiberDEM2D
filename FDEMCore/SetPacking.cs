@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Created by SharpDevelop.
  * User: Scott
  * Date: 2/7/2013
@@ -101,21 +101,26 @@ namespace FDEMCore
 
 		#region Public Methods
 		public bool SetPacking()
-        {
-            
-            boundary = new CellBoundary(new double[3] { fiberParams.l, width, height }, bottomLeftBackCorner, new double[6], new double[6], boundaryTypes);
-
+		{
+			boundary = CreateInitialBoundary();
 			SetFibers(fiberParams, ref boundary);
+			CompletePacking();
+			return true;
+		}
 
+		protected CellBoundary CreateInitialBoundary() =>
+			new CellBoundary(new double[3] { fiberParams.l, width, height }, bottomLeftBackCorner,
+				new double[6], new double[6], boundaryTypes);
+
+		protected void CompletePacking()
+		{
 			theGrid = SetGrid(2.0 * fiberParams.MaxR, fiberParams.MaxR, boundary, strain);
 
 			double fVol = 0;
-			foreach (Fiber f in lFibers) {
+			foreach (Fiber f in lFibers)
 				fVol += Math.PI * f.Radius * f.Radius;
-			}
+
 			fVolFraction = fVol / (width * height);
-			
-			return true;
 		}
 
 		public bool SetPacking(OutputParameters outputParams)
@@ -508,12 +513,14 @@ namespace FDEMCore
 		protected int nFibers;
 		protected List <Fiber> lRanFibers;
 		protected double fDensity;
+		private bool awaitingRelaxation;
 		#endregion
 		
 		#region Public Members
 		public double minSpacingBetweenFibers;
 		public int nFibersPerSquare = 1;
 		public double squareMargin;
+		public FiberPlacementGrid PlacementGrid { get; private set; }
 		public bool saveResults = false;
 		public bool saveFinalPositions = false;
 		public bool saveFinalPositionsWithoutProjections = false;
@@ -546,31 +553,51 @@ namespace FDEMCore
 		#endregion
 
 		#region Public Methods
+		internal void PrepareSeed()
+		{
+			awaitingRelaxation = false;
+			boundary = CreateInitialBoundary();
+			PlaceFibers(fiberParams, ref boundary);
+			awaitingRelaxation = true;
+		}
+
+		/// <summary>Relaxes the existing placement prepared by RandomRVEGenerationService.SeedPacking.</summary>
+		public void RelaxSeededPacking()
+		{
+			if (!awaitingRelaxation)
+				throw new InvalidOperationException("Create a seed packing before running relaxation.");
+
+			awaitingRelaxation = false;
+			RelaxFibers(fiberParams, boundary);
+			CompletePacking();
+		}
+
 		protected override void SetFibers(FiberParameters fParams, ref CellBoundary cb)
 		{
-			lFibers = new List<Fiber>();
+			awaitingRelaxation = false;
+			PlaceFibers(fParams, ref cb);
+			RelaxFibers(fParams, cb);
+		}
 
-			int nRelaxationSteps = 1;
-			int nDiv = nFibersPerSquare < Math.Sqrt(nFibers) ?  (int)(Math.Ceiling(Math.Sqrt(nFibers))/nFibersPerSquare) : 1;
-			double [] z = new double[6];
+		private void PlaceFibers(FiberParameters fParams, ref CellBoundary cb)
+		{
+			int nDiv = nFibersPerSquare < Math.Sqrt(nFibers)
+				? (int)(Math.Ceiling(Math.Sqrt(nFibers)) / nFibersPerSquare)
+				: 1;
 
-            //reset boundary
-            fiberParams.GetRVEBoundaryDimensions(out height, out width, nFibers, fVolFraction, RVEHOverW, RVEThickness);
+			fParams.GetRVEBoundaryDimensions(out height, out width, nFibers, fVolFraction, RVEHOverW, RVEThickness);
+			lFibers = SetRandomFibers(nDiv, cb, nFibers, height, width, squareMargin, fParams, out double margin);
+			PlacementGrid = new FiberPlacementGrid(width, height, nDiv, margin);
 
-            lFibers = SetRandomFibers(nDiv, cb, nFibers, height, width, squareMargin, fiberParams, out double marginSize);
-
-			//re-calculate the initial size of the boundary, then re-make the boundary.  Do this because when multiple radii are in play, the boundary needs to be adjusted a little
-			//To make the fiber volume fraction correct.
+			// Recalculate cell dimensions for the actual radii assigned to the fibers.
 			fParams.GetAndCheckRVEBoundaryDimension(out height, out width, lFibers, fVolFraction, RVEHOverW, RVEThickness);
-			
-			cb = new CellBoundary(new double[3] { fiberParams.l, width, height }, bottomLeftBackCorner, boundaryTypes : boundaryTypes);
+			cb = new CellBoundary(new double[3] { fParams.l, width, height }, bottomLeftBackCorner, boundaryTypes: boundaryTypes);
+		}
 
-			Grid tempGridForRelaxation = base.SetGrid(2 * fParams.MaxR, fParams.MaxR, cb, z);
-
-			for (int i = 0; i < nRelaxationSteps; i++) {
-				RelaxationStep(ref lFibers, tempGridForRelaxation, cb);
-			}
-			
+		private void RelaxFibers(FiberParameters fParams, CellBoundary cb)
+		{
+			Grid grid = SetGrid(2 * fParams.MaxR, fParams.MaxR, cb, new double[6]);
+			RelaxationStep(ref lFibers, grid, cb);
 		}
 
 		protected override void SetNRows(int inNRows){
@@ -853,7 +880,7 @@ namespace FDEMCore
 		
 		public static void WriteFinalFiberPositions(string fileName, List <Fiber> fibers, CellBoundary boundary, bool includeProjections, bool includeVfStatistics, bool saveConnectionPlot, TimeSpan duration)
 		{
-			StreamWriter dataWrite = new StreamWriter(fileName);
+			using StreamWriter dataWrite = new StreamWriter(fileName);
 			dataWrite.WriteLine("Y, Z, Radius");
 			foreach (Fiber f in fibers)
 			{
@@ -887,13 +914,12 @@ namespace FDEMCore
             if (includeVfStatistics)
 			{
 				dataWrite.WriteLine();
-				CalculateLocalFiberVolumeFraction(fibers, boundary, out double median, out double mean, out double IQR, out double kurtosis, saveConnectionPlot, fileName);
+				CalculateLocalFiberVolumeFraction(fibers, boundary, out double median, out double mean, out double IQR, out _, saveConnectionPlot, fileName);
 
-				dataWrite.WriteLine("Local Fiber Volume Fraction:, Median, Mean,IQR, Kurtosis");
-				dataWrite.WriteLine("*VfStatistics, {0}, {1}, {2}", median, mean, IQR, kurtosis);
+				dataWrite.WriteLine("Local Fiber Volume Fraction:, Median, Mean, IQR");
+				dataWrite.WriteLine("*VfStatistics, {0}, {1}, {2}", median, mean, IQR);
 			}
 
-			dataWrite.Close();
 		}
 		
 		public static void CalculateLocalFiberVolumeFraction(List<Fiber> fibers, CellBoundary cb, out double median, out double mean, out double IQR, out double kurtosis, bool saveConnectionPlot, string fileName)
@@ -915,24 +941,37 @@ namespace FDEMCore
 			#endregion
 
 
-			//Initiate local fiber volume fractions (assuming constant areas!)
-			List<double> normalizedAreas = new List<double>();
-			double fiberArea = Math.PI * fibers[0].Radius * fibers[0].Radius / 2.0;
+			var normalizedAreas = new List<double>();
+			for (int i = 0; i < triangulation.Triangles.Length; i += 3)
+			{
+				int i0 = triangulation.Triangles[i];
+				int i1 = triangulation.Triangles[i + 1];
+				int i2 = triangulation.Triangles[i + 2];
+				if (i0 >= fibers.Count || i1 >= fibers.Count || i2 >= fibers.Count)
+					continue;
 
-			for (int i = 0; i < triangulation.Triangles.Length; i+=3)
-            {
-				//If all fibers are in the volume, then add the volume
-                if (triangulation.Triangles[i] < fibers.Count && triangulation.Triangles[i + 1] < fibers.Count && triangulation.Triangles[i + 2] < fibers.Count)
-				{
-					double[] pf1 = fibers[triangulation.Triangles[i]].CurrentPosition;
-					double[] pf2 = fibers[triangulation.Triangles[i + 1]].CurrentPosition;
-					double[] pf3 = fibers[triangulation.Triangles[i + 2]].CurrentPosition;
+				Fiber f0 = fibers[i0];
+				Fiber f1 = fibers[i1];
+				Fiber f2 = fibers[i2];
+				double y01 = f1.CurrentPosition[1] - f0.CurrentPosition[1];
+				double z01 = f1.CurrentPosition[2] - f0.CurrentPosition[2];
+				double y02 = f2.CurrentPosition[1] - f0.CurrentPosition[1];
+				double z02 = f2.CurrentPosition[2] - f0.CurrentPosition[2];
+				double twiceArea = Math.Abs(y01 * z02 - z01 * y02);
+				if (twiceArea == 0)
+					continue;
 
-					double area = Math.Abs(0.5 * (pf1[1] * (pf2[2] - pf3[2]) + pf2[1] * (pf3[2] - pf1[2]) + pf3[1] * (pf1[2] - pf2[2])));
-					//Can re-write this to figure out the actual volume fraction of each fiber, but TODO Later...
-					normalizedAreas.Add(fiberArea / area);
-				}
+				// Each fiber contributes its circular sector at the corresponding triangle vertex.
+				double y12 = y02 - y01;
+				double z12 = z02 - z01;
+				double angle0 = Math.Atan2(twiceArea, y01 * y02 + z01 * z02);
+				double angle1 = Math.Atan2(twiceArea, -y01 * y12 - z01 * z12);
+				double angle2 = Math.Atan2(twiceArea, y02 * y12 + z02 * z12);
+				double twiceFiberArea = f0.Radius * f0.Radius * angle0 +
+					f1.Radius * f1.Radius * angle1 + f2.Radius * f2.Radius * angle2;
+				normalizedAreas.Add(twiceFiberArea / twiceArea);
 			}
+
 			//Now get the statistics of the packing triangles
 			double[] normAreas = normalizedAreas.ToArray();
 			IQR = Statistics.InterquartileRange(normAreas);

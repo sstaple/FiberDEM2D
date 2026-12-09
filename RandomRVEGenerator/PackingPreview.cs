@@ -1,0 +1,70 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using FDEMCore;
+using FDEMPackingViewer;
+
+namespace RandomRVEGenerator;
+
+internal sealed class PackingPreview : PackingView
+{
+    public PackingPreview()
+    {
+        EmptyMessage = "Seed a packing to preview it.";
+    }
+
+    public void ShowPacking(RandomPack? packing, bool isSeed = false)
+    {
+        if (packing == null)
+        {
+            SetPacking(null, Array.Empty<PackingCircle>());
+            return;
+        }
+
+        // Copy positions before the background solver changes the seeded packing.
+        var circles = new List<PackingCircle>(packing.LFibers.Count);
+        foreach (Fiber fiber in packing.LFibers)
+        {
+            var circle = new PackingCircle(fiber.CurrentPosition[1], fiber.CurrentPosition[2], fiber.Radius);
+            circles.Add(circle);
+            if (isSeed)
+            {
+                AddSeedImages(circles, circle, packing);
+            }
+            else if (fiber.HasProjectedFibers)
+            {
+                foreach (ProjectedFiber image in fiber.ProjectedFibers)
+                    circles.Add(new PackingCircle(image.CurrentPosition[1], image.CurrentPosition[2], fiber.Radius, true));
+            }
+        }
+
+        PackingGrid? grid = packing.PlacementGrid is { } placement ?
+            new PackingGrid(new PackingBounds(0, 0, placement.Width, placement.Height), placement.Subdivisions, placement.Inset) :
+            null;
+        SetPacking(new PackingBounds(0, 0, packing.Width, packing.Height), circles, grid);
+    }
+
+    private static void AddSeedImages(List<PackingCircle> circles, PackingCircle fiber, RandomPack packing)
+    {
+        // The seed has not gone through solver contact setup. Translate view copies across periodic walls.
+        var (yMin, yMax) = ImageRange(fiber.Y, fiber.Radius, packing.Width,
+            packing.BoundaryTypes[1] == BoundaryType.Periodic);
+        var (zMin, zMax) = ImageRange(fiber.Z, fiber.Radius, packing.Height,
+            packing.BoundaryTypes[2] == BoundaryType.Periodic);
+
+        for (int y = yMin; y <= yMax; y++)
+        {
+            for (int z = zMin; z <= zMax; z++)
+            {
+                if (y != 0 || z != 0)
+                    circles.Add(new PackingCircle(fiber.Y + y * packing.Width, fiber.Z + z * packing.Height, fiber.Radius, true));
+            }
+        }
+    }
+
+    private static (int Min, int Max) ImageRange(double center, double radius, double length, bool periodic) =>
+        periodic
+            ? ((int)Math.Ceiling((-center - radius) / length), (int)Math.Floor((length - center + radius) / length))
+            : (0, 0);
+}

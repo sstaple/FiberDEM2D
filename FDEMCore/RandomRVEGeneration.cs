@@ -2,6 +2,10 @@ using System;
 
 namespace FDEMCore
 {
+    /// <summary>Dimensions and inset of the grid used to seed fiber centers.</summary>
+    [Serializable]
+    public sealed record FiberPlacementGrid(double Width, double Height, int Subdivisions, double Inset);
+
     /// <summary>
     /// Strongly-typed options for generating a random RVE (representative volume element) of fibers.
     /// This mirrors the set of options that can be supplied through the random-RVE input file
@@ -73,6 +77,14 @@ namespace FDEMCore
         /// <summary>If true, the Z (height) boundary is a solid boundary instead of periodic.</summary>
         public bool SolidBoundaryZ { get; set; } = false;
 
+        internal RandomRVEGenerationOptions Copy()
+        {
+            var copy = (RandomRVEGenerationOptions)MemberwiseClone();
+            copy.MultipleRadii = (double[])MultipleRadii?.Clone();
+            copy.MultipleRadiiPercentages = (double[])MultipleRadiiPercentages?.Clone();
+            return copy;
+        }
+
         #endregion
     }
 
@@ -114,7 +126,19 @@ namespace FDEMCore
     /// </summary>
     public static class RandomRVEGenerationService
     {
-        public static RandomRVEGenerationResult Generate(RandomRVEGenerationOptions options)
+        public static RandomRVEGenerationResult Generate(RandomRVEGenerationOptions options) =>
+            ToResult(GeneratePacking(options));
+
+        /// <summary>Generates a packing for callers that also need its original boundary and projections.</summary>
+        public static RandomPack GeneratePacking(RandomRVEGenerationOptions options)
+        {
+            RandomPack packing = SeedPacking(options);
+            packing.RelaxSeededPacking();
+            return packing;
+        }
+
+        /// <summary>Places fibers and sets the cell boundary, ready for a separate relaxation run.</summary>
+        public static RandomPack SeedPacking(RandomRVEGenerationOptions options)
         {
             if (options == null) throw new ArgumentNullException(nameof(options));
 
@@ -164,9 +188,9 @@ namespace FDEMCore
             // RandomPack.ReadAndSetRandomPackingOptions for the same set of options.
             packing.NRows = options.NRows;
 
-            packing.SetPacking();
+            packing.PrepareSeed();
 
-            return ToResult(packing);
+            return packing;
         }
 
         private static RandomRVEGenerationResult ToResult(RandomPack packing)

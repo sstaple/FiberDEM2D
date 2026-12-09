@@ -1,0 +1,611 @@
+#nullable enable
+
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using FDEMCore;
+
+namespace RandomRVEGenerator;
+
+internal sealed partial class GeneratorForm : Form
+{
+    // The initial setup uses the shipped RandomRVEGenerator_ExampleNoOverlaps case.
+    private readonly NumericUpDown radius = Number(3m, 0.00001m, 1_000_000m, 5, 0.1m);
+    private readonly NumericUpDown volumeFraction = Number(55m, 0.01m, 100m, 2, 1m);
+    private readonly NumericUpDown fiberCount = Number(50m, 1m, 46_340m, 0, 1m);
+    private readonly NumericUpDown aspectRatio = Number(1m, 0.001m, 1_000m, 3, 0.1m);
+    private readonly NumericUpDown spacing = Number(0.4m, 0m, 1_000_000m, 5, 0.1m);
+    private readonly NumericUpDown subdivision = Number(7m, 1m, 46_340m, 0, 1m);
+    private readonly NumericUpDown placementMargin = Number(0.61m, 0m, 1_000m, 4, 0.05m);
+    private readonly CheckBox gridToggle = new() { Text = "Show Placement Grid", AutoSize = true, Checked = true, Enabled = false };
+    private readonly ComboBox boundaryY = Choice("Periodic", "Solid");
+    private readonly ComboBox boundaryZ = Choice("Periodic", "Solid");
+    private readonly ComboBox countMode = Choice("Total fibers", "Rows");
+    private readonly ComboBox sizingMode = Choice("Aspect ratio", "Fixed cell height");
+    private readonly NumericUpDown cellHeight = Number(1m, 0.00000001m, decimal.MaxValue, 5, 0.05m);
+    private readonly CheckBox noOverlaps = new() { Text = "Disallow overlaps", AutoSize = true };
+    private readonly Button seed = new() { Text = "S&eed Packing", AutoSize = true };
+    private readonly Button relax = new() { Text = "&Run Relaxation", AutoSize = true, Enabled = false };
+    private readonly Button save = new() { Text = "&Save Packing…", AutoSize = true, Enabled = false };
+    private readonly ToolStripMenuItem fileMenu = new("&File");
+    private readonly ToolStripMenuItem savePackingItem = new("Save &Packing…") { Enabled = false };
+    private readonly TextBox workingFolderDisplay = new()
+    {
+        ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = SystemColors.Control
+    };
+    private readonly PackingPreview preview = new() { Dock = DockStyle.Fill };
+    private readonly Label status = new()
+    {
+        AutoEllipsis = true, Dock = DockStyle.Fill, Text = "Seed a packing to begin.", TextAlign = ContentAlignment.MiddleLeft
+    };
+    private readonly ToolTip tips = new();
+    private readonly Label[] values = new Label[10];
+    private readonly TableLayoutPanel settingsLayout;
+    private readonly GroupBox previewGroup;
+    private readonly string journalPath;
+    private readonly Label radiusLabel;
+    private readonly Label countLabel;
+    private string workingFolder = Environment.CurrentDirectory;
+    private string? inputName;
+    private RandomRVEInputDocument? inputDocument;
+    private SeededPacking? pendingSeed;
+    private PackingRun? latestRun;
+
+    public GeneratorForm(string journalPath)
+    {
+        this.journalPath = journalPath;
+        Text = "Random RVE Generator";
+        ClientSize = new Size(1040, 740);
+        MinimumSize = new Size(890, 690);
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 2, RowCount = 4
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 324));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(layout);
+        AddFileMenu();
+
+        var geometry = SettingsFields();
+        radiusLabel = AddInput(geometry, "Fiber radius", radius);
+        AddInput(geometry, "Target fiber fraction (%)", volumeFraction);
+        AddInput(geometry, "Count mode", countMode);
+        countLabel = AddInput(geometry, "Fiber count", fiberCount);
+        AddInput(geometry, "Cell sizing", sizingMode);
+        AddInput(geometry, "Height / width", aspectRatio);
+        AddInput(geometry, "Fixed cell height (Z)", cellHeight);
+        AddInput(geometry, "Y boundary", boundaryY);
+        AddInput(geometry, "Z boundary", boundaryZ);
+        AddMixtureEditor(geometry);
+
+        var seeding = SettingsFields();
+        AddInput(seeding, "Placement subdivision", subdivision);
+        AddInput(seeding, "Placement margin", placementMargin);
+
+        var tabs = new TabControl { Dock = DockStyle.Fill, Multiline = true };
+        tabs.TabPages.Add(SettingsTab("Geometry", geometry));
+        tabs.TabPages.Add(SettingsTab("Seeding", seeding));
+        tabs.TabPages.Add(CreateRelaxationTab());
+        tabs.TabPages.Add(CreateBatchTab());
+
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.TopDown
+        };
+        actions.Controls.AddRange([seed, relax, save]);
+        settingsLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        settingsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        settingsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        settingsLayout.Controls.Add(tabs, 0, 0);
+        settingsLayout.Controls.Add(actions, 0, 1);
+        layout.Controls.Add(Group("Settings", settingsLayout), 0, 0);
+
+        var results = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0)
+        };
+        results.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var previewLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        previewLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        previewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        previewLayout.Controls.Add(gridToggle, 0, 0);
+        previewLayout.Controls.Add(preview, 0, 1);
+        preview.ShowPlacementGrid = gridToggle.Checked;
+        gridToggle.CheckedChanged += (_, _) => preview.ShowPlacementGrid = gridToggle.Checked;
+        tips.SetToolTip(subdivision, "FPerSquare. Smaller values can create more placement cells.");
+        tips.SetToolTip(placementMargin, "Margin. The inset is this value times the maximum fiber radius.");
+        previewGroup = Group("Preview", previewLayout);
+        results.Controls.Add(previewGroup, 0, 0);
+
+        var statistics = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(5, 3, 5, 3)
+        };
+        statistics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 71));
+        statistics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 29));
+        string[] names =
+        [
+            "Requested fiber fraction", "Achieved fiber fraction (nominal)", "Fiber count", "Cell width × height",
+            "Local fiber fraction median", "Local fiber fraction IQR", "Fiber-rich cluster area share",
+            "Matrix-rich cluster area share", "Fiber-rich clusters per fiber", "Matrix-rich clusters per fiber"
+        ];
+        statistics.RowCount = names.Length;
+        for (int i = 0; i < names.Length; i++)
+        {
+            Label label = LabelFor(names[i]);
+            values[i] = LabelFor("—");
+            values[i].AccessibleName = names[i];
+            statistics.Controls.Add(label, 0, i);
+            statistics.Controls.Add(values[i], 1, i);
+        }
+
+        tips.SetToolTip(statistics.Controls[2], "Sum of the original fiber areas divided by cell area. Overlap is counted in each fiber’s area.");
+        AddFullWidth(statistics, LabelFor("Local and cluster metrics use triangulation with the same edge treatment for all wall modes."));
+        GroupBox statsGroup = Group("Statistics", statistics);
+        statsGroup.AutoSize = true;
+        statsGroup.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        results.Controls.Add(statsGroup, 0, 1);
+        layout.Controls.Add(results, 1, 0);
+
+        AddFooter(layout, status, 1);
+        workingFolderDisplay.AccessibleName = "Working folder";
+        SetWorkingFolder(workingFolder);
+        AddFooter(layout, workingFolderDisplay, 2);
+        var history = new TextBox
+        {
+            ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
+            Text = journalPath, AccessibleName = "Run history CSV location", BackColor = SystemColors.Control
+        };
+        AddFooter(layout, history, 3);
+
+        foreach (NumericUpDown number in new[] { radius, volumeFraction, fiberCount, aspectRatio, cellHeight, spacing, subdivision, placementMargin })
+            number.ValueChanged += (_, _) => InvalidateSeed();
+        boundaryY.SelectedIndexChanged += (_, _) => InvalidateSeed();
+        boundaryZ.SelectedIndexChanged += (_, _) => InvalidateSeed();
+        noOverlaps.CheckedChanged += (_, _) => InvalidateSeed();
+        countMode.SelectedIndexChanged += (_, _) => GeometryModeChanged();
+        sizingMode.SelectedIndexChanged += (_, _) => GeometryModeChanged();
+        UpdateGeometryModes();
+        seed.Click += async (_, _) => await SeedAsync();
+        relax.Click += async (_, _) => await RelaxAsync();
+        save.Click += (_, _) => SavePacking();
+        AcceptButton = seed;
+    }
+
+    private async Task SeedAsync()
+    {
+        try
+        {
+            var options = ReadOptions();
+            pendingSeed = null;
+            latestRun = null;
+            ShowResult(null);
+            relax.Enabled = false;
+            SetBusy(true);
+            SetStatus("Placing fibers…");
+            SeededPacking seeded = await Task.Run(() =>
+            {
+                long start = Stopwatch.GetTimestamp();
+                RandomPack packing = RandomRVEGenerationService.SeedPacking(options);
+                if (!double.IsFinite(packing.Width) || !double.IsFinite(packing.Height) ||
+                    packing.Width <= 0 || packing.Height <= 0)
+                    throw new InvalidOperationException("The generator returned invalid cell dimensions.");
+
+                return new SeededPacking(packing, options, Stopwatch.GetElapsedTime(start));
+            });
+
+            ShowPackingPreview(seeded.Packing, isSeed: true);
+            previewGroup.Text = "Preview — Initial placement";
+            pendingSeed = seeded;
+            relax.Enabled = true;
+            SetStatus("Inspect the layout, seed again for a new one, or choose Run Relaxation.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Seeding failed. {ex.Message}");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void InvalidateSeed()
+    {
+        if (pendingSeed == null)
+            return;
+
+        pendingSeed = null;
+        relax.Enabled = false;
+        ShowResult(null);
+        SetStatus("Settings changed. Seed a new packing.");
+    }
+
+    private async Task RelaxAsync()
+    {
+        if (!radiusMixture.EndEdit())
+        {
+            SetStatus("Finish editing the radius mixture.");
+            return;
+        }
+        ValidateChildren();
+        if (pendingSeed is not { } seeded)
+            return;
+
+        pendingSeed = null;
+        relax.Enabled = false;
+        SetBusy(true);
+        SetStatus("Relaxing the displayed packing…");
+        var run = new PackingRun(seeded.Options);
+        try
+        {
+            await Task.Run(() =>
+            {
+                run.Relax(seeded.Packing, seeded.Duration);
+                try
+                {
+                    RunJournal.Append(journalPath, run);
+                }
+                catch (Exception ex)
+                {
+                    run.JournalError = ex;
+                }
+            });
+
+            latestRun = run;
+            ShowResult(run);
+            string message = run.GenerationError != null ? $"Relaxation failed. {run.GenerationError}" :
+                run.MetricsError != null ? $"Packing relaxed. Local statistics unavailable. {run.MetricsError}" :
+                $"Packing seeded and relaxed in {run.Duration.TotalSeconds:F2} s.";
+            SetStatus(run.JournalError == null ? message + " Run recorded." :
+                $"{message} Run history could not be saved. {run.JournalError.Message}");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private RandomRVEGenerationOptions ReadOptions()
+    {
+        var options = inputDocument?.CreateOptions() ?? new RandomRVEGenerationOptions
+        {
+            IsNRowsActuallyNFibers = true
+        };
+
+        options.FiberRadius = ReadNumber(radius, options.FiberRadius);
+        options.FiberVolumeFraction = ReadNumber(volumeFraction, options.FiberVolumeFraction, 100);
+        options.NRows = (int)fiberCount.Value;
+        options.IsNRowsActuallyNFibers = countMode.SelectedIndex == 0;
+        options.RVEHOverW = ReadNumber(aspectRatio, options.RVEHOverW);
+        if (sizingMode.SelectedIndex == 1)
+            options.RVEThickness = ReadNumber(cellHeight, options.RVEThickness);
+        else if (options.RVEThickness > 0)
+            options.RVEThickness = -1;
+        options.MinSpacingBetweenFibers = ReadNumber(spacing, options.MinSpacingBetweenFibers);
+        options.NFibersPerSquare = (int)subdivision.Value;
+        options.SquareMargin = ReadNumber(placementMargin, options.SquareMargin);
+        options.SolidBoundaryY = boundaryY.SelectedIndex == 1;
+        options.SolidBoundaryZ = boundaryZ.SelectedIndex == 1;
+        options.DoNotAllowOverlaps = noOverlaps.Checked;
+        ReadAdvancedOptions(options);
+        return options;
+    }
+
+    private static double ReadNumber(NumericUpDown control, double original, int scale = 1)
+    {
+        // Preserve the loaded double when the decimal control still has its imported value.
+        decimal displayed = control.Value;
+        return displayed == (decimal)(original * scale) ? original : (double)(displayed / scale);
+    }
+
+    private sealed record SeededPacking(RandomPack Packing, RandomRVEGenerationOptions Options, TimeSpan Duration);
+
+    private void ShowResult(PackingRun? run)
+    {
+        var packing = run?.Packing;
+        ShowPackingPreview(packing);
+        previewGroup.Text = packing == null ? "Preview" : "Preview — Relaxed packing";
+        save.Enabled = packing != null;
+        savePackingItem.Enabled = packing != null;
+        if (packing == null || run == null)
+        {
+            foreach (Label value in values)
+                value.Text = "—";
+            return;
+        }
+
+        var metrics = run.Metrics;
+        values[0].Text = run.Options.FiberVolumeFraction.ToString("P2");
+        values[1].Text = packing.FVolFraction.ToString("P2");
+        values[2].Text = packing.LFibers.Count.ToString("N0");
+        values[3].Text = $"{packing.Width:G5} × {packing.Height:G5}";
+        values[4].Text = metrics?.VfMedian.ToString("P2") ?? "—";
+        values[5].Text = metrics?.VfIqr.ToString("P2") ?? "—";
+        values[6].Text = metrics?.FCAreaDensity.ToString("P2") ?? "—";
+        values[7].Text = metrics?.MRCAreaDensity.ToString("P2") ?? "—";
+        values[8].Text = metrics?.FCNumberDensity.ToString("G4") ?? "—";
+        values[9].Text = metrics?.MRCNumberDensity.ToString("G4") ?? "—";
+    }
+
+    private void ShowPackingPreview(RandomPack? packing, bool isSeed = false)
+    {
+        preview.ShowPacking(packing, isSeed);
+        var grid = packing?.PlacementGrid;
+        gridToggle.Enabled = grid != null;
+        gridToggle.Text = grid == null ? "Show Placement Grid" :
+            $"Show Placement Grid ({grid.Subdivisions} × {grid.Subdivisions})";
+    }
+
+    private void AddFileMenu()
+    {
+        var menu = new MenuStrip { Dock = DockStyle.Top };
+        var loadInput = new ToolStripMenuItem("&Load Input File…", null, (_, _) => ChooseInputFile())
+        {
+            ShortcutKeys = Keys.Control | Keys.O
+        };
+        var saveInput = new ToolStripMenuItem("&Save Input File…", null, (_, _) => ChooseInputDestination())
+        {
+            ShortcutKeys = Keys.Control | Keys.S
+        };
+        savePackingItem.Click += (_, _) => SavePacking();
+        fileMenu.DropDownItems.AddRange([loadInput, saveInput, savePackingItem, new ToolStripSeparator(),
+            new ToolStripMenuItem("Change &Working Folder…", null, (_, _) => ChangeWorkingFolder())]);
+        menu.Items.Add(fileMenu);
+        MainMenuStrip = menu;
+        Controls.Add(menu);
+    }
+
+    private void ChooseInputFile()
+    {
+        using var dialog = UseWorkingFolder(new OpenFileDialog
+        {
+            Title = "Load Input File", Filter = "Generator input (*.txt)|*.txt"
+        });
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            LoadInputFile(dialog.FileName);
+    }
+
+    private void LoadInputFile(string path)
+    {
+        try
+        {
+            RandomRVEInputDocument document = RandomRVEInputDocument.Load(path);
+            RandomRVEGenerationOptions options = document.CreateOptions();
+            ApplyInput(options, document.CreateFileOptions());
+            inputDocument = document;
+            inputName = Path.GetFileName(path);
+            SetStatus($"Loaded {inputName}. Choose Seed Packing when ready.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Input file could not be loaded. {ex.Message}");
+        }
+    }
+
+    private void ApplyInput(RandomRVEGenerationOptions options, RandomRVEFileOptions fileOptions)
+    {
+        if ((options.MultipleRadii == null && options.FiberRadius <= 0) || options.FiberVolumeFraction <= 0 ||
+            (options.RVEThickness <= 0 && options.RVEHOverW <= 0) || options.NRows <= 0 || options.NFibersPerSquare <= 0)
+            throw new FormatException("Radius, target fraction, size, and placement subdivision must be positive.");
+
+        // Convert before editing the form so an invalid input leaves the current packing available.
+        (NumericUpDown Control, decimal Value)[] numbers =
+        [
+            (radius, (decimal)options.FiberRadius), (volumeFraction, (decimal)(100 * options.FiberVolumeFraction)),
+            (fiberCount, options.NRows), (aspectRatio, (decimal)options.RVEHOverW),
+            (cellHeight, (decimal)(options.RVEThickness > 0 ? options.RVEThickness : 1.0)),
+            (spacing, (decimal)options.MinSpacingBetweenFibers), (subdivision, options.NFibersPerSquare),
+            (placementMargin, (decimal)options.SquareMargin),
+            (wallClearance, (decimal)options.MinSpacingBetweenFiberAndSolidBoundary),
+            (contactDamping, (decimal)options.ContactDampingCoeff),
+            (globalDamping, (decimal)options.GlobalDampingCoeff),
+            (dampingIncrement, (decimal)options.IncreasingDampingCoeff),
+            (maxSteps, options.NMaxSteps), (undampedSteps, options.NUndampedSteps),
+            (kineticCutoff, (decimal)(options.PerKETol * 100)),
+            (repetitions, options.NRepetitions),
+            (crossPlyThickness, (decimal)(fileOptions.CrossPlyThickness ?? 1.0))
+        ];
+
+        pendingSeed = null;
+        latestRun = null;
+        relax.Enabled = false;
+        ShowResult(null);
+
+        foreach (var (control, value) in numbers)
+        {
+            control.Minimum = Math.Min(control.Minimum, value);
+            control.Maximum = Math.Max(control.Maximum, value);
+            control.DecimalPlaces = Math.Max(control.DecimalPlaces, (decimal.GetBits(value)[3] >> 16) & 0xff);
+            control.Value = value;
+        }
+
+        LoadRadiusMixture(options);
+        countMode.SelectedIndex = options.IsNRowsActuallyNFibers ? 0 : 1;
+        sizingMode.SelectedIndex = options.RVEThickness > 0 ? 1 : 0;
+        UpdateGeometryModes();
+        LoadBatchOptions(fileOptions);
+        boundaryY.SelectedIndex = options.SolidBoundaryY ? 1 : 0;
+        boundaryZ.SelectedIndex = options.SolidBoundaryZ ? 1 : 0;
+        noOverlaps.Checked = options.DoNotAllowOverlaps;
+    }
+
+    private void GeometryModeChanged()
+    {
+        UpdateGeometryModes();
+        InvalidateSeed();
+    }
+
+    private void UpdateGeometryModes()
+    {
+        bool fixedHeight = sizingMode.SelectedIndex == 1;
+        aspectRatio.Enabled = !fixedHeight;
+        cellHeight.Enabled = fixedHeight;
+        countLabel.Text = countMode.SelectedIndex == 0 ? "Fiber count" : "Fiber rows";
+        fiberCount.AccessibleName = countLabel.Text;
+        tips.SetToolTip(fiberCount, countMode.SelectedIndex == 0 ? "" :
+            "The requested fiber count is the number of rows squared.");
+    }
+
+    private void ChooseInputDestination()
+    {
+        using var dialog = UseWorkingFolder(new SaveFileDialog
+        {
+            Title = "Save Input File", Filter = "Generator input (*.txt)|*.txt", DefaultExt = "txt",
+            AddExtension = true, FileName = inputName ?? "RandomRVEInput.txt"
+        });
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            SaveInputFile(dialog.FileName);
+    }
+
+    private void SaveInputFile(string path)
+    {
+        try
+        {
+            var options = ReadOptions();
+            options.NRepetitions = (int)repetitions.Value;
+            (inputDocument ?? RandomRVEInputDocument.Create()).Save(path, options, ReadBatchOptions());
+            inputName = Path.GetFileName(path);
+            SetStatus($"Input file saved to {path}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Input file could not be saved. {ex.Message}");
+        }
+    }
+
+    private void ChangeWorkingFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Choose the working folder for generator files",
+            UseDescriptionForTitle = true,
+            SelectedPath = workingFolder
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            SetWorkingFolder(dialog.SelectedPath);
+    }
+
+    private void SetWorkingFolder(string path)
+    {
+        workingFolder = Path.GetFullPath(path);
+        workingFolderDisplay.Text = $"Working folder  {workingFolder}";
+        tips.SetToolTip(workingFolderDisplay, workingFolder);
+    }
+
+    private T UseWorkingFolder<T>(T dialog) where T : FileDialog
+    {
+        dialog.InitialDirectory = workingFolder;
+        dialog.RestoreDirectory = true;
+        return dialog;
+    }
+
+    private void SetBusy(bool busy)
+    {
+        settingsLayout.Enabled = !busy;
+        fileMenu.Enabled = !busy;
+    }
+
+    private void SavePacking()
+    {
+        PackingRun? run = latestRun;
+        if (run?.Packing == null)
+            return;
+
+        using var dialog = UseWorkingFolder(new SaveFileDialog
+        {
+            Title = "Save Packing", Filter = "Packing CSV (*.csv)|*.csv", DefaultExt = "csv",
+            AddExtension = true, FileName = $"packing_{run.Id:N}.csv"
+        });
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        try
+        {
+            run.SavePacking(dialog.FileName);
+            SetStatus($"Packing saved to {dialog.FileName}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Packing could not be saved. {ex.Message}");
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (!settingsLayout.Enabled && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            SetStatus("The packing task is still in progress.");
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            tips.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private void SetStatus(string message)
+    {
+        status.Text = message;
+        tips.SetToolTip(status, message);
+    }
+
+    private static Label AddInput(TableLayoutPanel container, string name, Control control)
+    {
+        int row = container.RowCount++;
+        Label label = LabelFor(name);
+        label.Anchor = AnchorStyles.Left;
+        control.Dock = DockStyle.Fill;
+        control.AccessibleName = name;
+        container.Controls.Add(label, 0, row);
+        container.Controls.Add(control, 1, row);
+        return label;
+    }
+
+    private static void AddFullWidth(TableLayoutPanel container, Control control)
+    {
+        container.Controls.Add(control, 0, container.RowCount++);
+        container.SetColumnSpan(control, 2);
+    }
+
+    private static void AddFooter(TableLayoutPanel layout, Control control, int row)
+    {
+        layout.Controls.Add(control, 0, row);
+        layout.SetColumnSpan(control, 2);
+    }
+
+    private static Label LabelFor(string text) => new() { Text = text, AutoSize = true, Margin = new Padding(3, 4, 3, 4) };
+
+    private static GroupBox Group(string title, Control content)
+    {
+        var group = new GroupBox { Text = title, Dock = DockStyle.Fill, Padding = new Padding(9, 6, 9, 8) };
+        group.Controls.Add(content);
+        return group;
+    }
+
+    private static NumericUpDown Number(decimal value, decimal minimum, decimal maximum, int decimals, decimal increment) =>
+        new() { Minimum = minimum, Maximum = maximum, Value = value, DecimalPlaces = decimals, Increment = increment };
+
+    private static ComboBox Choice(params string[] items)
+    {
+        var choice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        choice.Items.AddRange(items);
+        choice.SelectedIndex = 0;
+        return choice;
+    }
+}
