@@ -26,12 +26,13 @@ internal sealed class PackingRun(RandomRVEGenerationOptions options)
     public string Status => GenerationError != null ? "generation_failed" :
         StoppedEarly ? "stopped_early" : MetricsError != null ? "metrics_unavailable" : "complete";
 
-    public void Relax(RandomPack packing, TimeSpan seedDuration, CancellationToken stopToken)
+    public void Relax(RandomPack packing, TimeSpan seedDuration, CancellationToken stopToken,
+        PackingRelaxationObserver observeStep)
     {
         Stopwatch timer = Stopwatch.StartNew();
         try
         {
-            PackingRelaxationResult result = packing.RelaxSeededPacking(stopToken);
+            PackingRelaxationResult result = packing.RelaxSeededPacking(stopToken, observeStep);
             if (!double.IsFinite(packing.Width) || !double.IsFinite(packing.Height) ||
                 packing.Width <= 0 || packing.Height <= 0 || !double.IsFinite(packing.FVolFraction))
                 throw new InvalidOperationException("The generator returned invalid cell dimensions or fiber fraction.");

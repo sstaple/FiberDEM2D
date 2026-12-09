@@ -136,6 +136,11 @@ internal sealed partial class GeneratorForm
             "This is the placement grid. The solver uses its own contact-detection grid.\n" +
             "With a radius mixture, the cell boundary can move when the generator sizes it using the sampled radii.";
 
+        public const string LivePreview =
+            "Shows the latest fiber positions while relaxation runs, up to 12 preview updates per second.\n" +
+            "Turn it off to skip the preview work while keeping the step progress.\n" +
+            "Stop Relaxation keeps the packing at the last completed solver step so you can save it.";
+
         public const string MinFiberSpacing =
             "Input file key MinSpacing. Target gap between fiber surfaces. The solver temporarily adds half of this\n" +
             "distance to every radius so touching expanded fibers have this gap at their original sizes.\n" +

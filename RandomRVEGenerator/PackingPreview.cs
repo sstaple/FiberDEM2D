@@ -34,7 +34,7 @@ internal sealed class PackingPreview : PackingView
             circles.Add(circle);
             if (isSeed)
             {
-                AddSeedImages(circles, circle, packing);
+                AddPeriodicImages(circles, circle, packing);
             }
             else if (fiber.HasProjectedFibers)
             {
@@ -49,9 +49,42 @@ internal sealed class PackingPreview : PackingView
         SetPacking(new PackingBounds(0, 0, packing.Width, packing.Height), circles, grid);
     }
 
-    private static void AddSeedImages(List<PackingCircle> circles, PackingCircle fiber, RandomPack packing)
+    public void ShowLiveFrame(IReadOnlyList<PackingCircle> frame) => UpdatePackingCircles(frame);
+
+    public static IReadOnlyList<PackingCircle> CaptureLiveFrame(RandomPack packing, IReadOnlyList<Fiber> solverFibers)
     {
-        // The seed has not gone through solver contact setup. Translate view copies across periodic walls.
+        var circles = new List<PackingCircle>(solverFibers.Count);
+        bool periodicY = packing.BoundaryTypes[1] == BoundaryType.Periodic;
+        bool periodicZ = packing.BoundaryTypes[2] == BoundaryType.Periodic;
+        for (int i = 0; i < solverFibers.Count; i++)
+        {
+            double[] position = solverFibers[i].CurrentPosition;
+            double y = position[1];
+            double z = position[2];
+            if (!double.IsFinite(y) || !double.IsFinite(z))
+                continue;
+
+            // The solver's contact copies can precede its last position correction.
+            // Draw from the completed centers and the original, unexpanded radii.
+            var circle = new PackingCircle(periodicY ? Wrap(y, packing.Width) : y,
+                periodicZ ? Wrap(z, packing.Height) : z, packing.LFibers[i].Radius);
+            circles.Add(circle);
+            AddPeriodicImages(circles, circle, packing);
+        }
+        return circles;
+    }
+
+    private static double Wrap(double center, double length)
+    {
+        if (center >= 0 && center <= length)
+            return center;
+
+        double wrapped = center % length;
+        return wrapped < 0 ? wrapped + length : wrapped;
+    }
+
+    private static void AddPeriodicImages(List<PackingCircle> circles, PackingCircle fiber, RandomPack packing)
+    {
         var (yMin, yMax) = ImageRange(fiber.Y, fiber.Radius, packing.Width,
             packing.BoundaryTypes[1] == BoundaryType.Periodic);
         var (zMin, zMax) = ImageRange(fiber.Z, fiber.Radius, packing.Height,

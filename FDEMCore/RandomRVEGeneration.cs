@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace FDEMCore
 {
@@ -8,6 +9,13 @@ namespace FDEMCore
 
     /// <summary>The number of completed solver steps and whether a stop request ended relaxation early.</summary>
     public readonly record struct PackingRelaxationResult(long CompletedSteps, bool StoppedEarly);
+
+    /// <summary>
+    /// Called on the solver thread after a completed step. Pass 2 is the overlap retry.
+    /// Read the fibers during the callback and copy any positions to retain.
+    /// The solver fibers use radii adjusted for the requested spacing.
+    /// </summary>
+    public delegate void PackingRelaxationObserver(int pass, int completedStep, IReadOnlyList<Fiber> fibers);
 
     /// <summary>
     /// Strongly-typed options for generating a random RVE (representative volume element) of fibers.

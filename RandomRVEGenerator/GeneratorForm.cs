@@ -138,14 +138,14 @@ internal sealed partial class GeneratorForm : Form
         var previewLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         previewLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         previewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        previewLayout.Controls.Add(HelpBeside(gridToggle, "Placement grid", InputHelp.PlacementGrid), 0, 0);
+        previewLayout.Controls.Add(CreatePreviewOptions(), 0, 0);
         previewLayout.Controls.Add(preview, 0, 1);
         preview.ShowPlacementGrid = gridToggle.Checked;
         gridToggle.CheckedChanged += (_, _) => preview.ShowPlacementGrid = gridToggle.Checked;
         previewGroup = Group("Preview", previewLayout);
         layout.Controls.Add(previewGroup, 1, 0);
 
-        AddFooter(layout, status, 1);
+        AddFooter(layout, CreateStatusRow(), 1);
         workingFolderDisplay.AccessibleName = "Working folder";
         SetWorkingFolder(workingFolder);
         AddFooter(layout, workingFolderDisplay, 2);
@@ -250,10 +250,13 @@ internal sealed partial class GeneratorForm : Form
         relax.Enabled = true;
         SetStatus("Relaxing the displayed packing…");
         var run = new PackingRun(seeded.Options);
+        RelaxationPlayback playback = StartPlayback(seeded.Packing, seeded.Options.NMaxSteps);
         try
         {
-            await Task.Run(() => run.Relax(seeded.Packing, seeded.Duration, request.Token));
+            await Task.Run(() => run.Relax(seeded.Packing, seeded.Duration, request.Token, playback.ObserveStep));
             relax.Enabled = false;
+            FinishPlayback(run, playback.LastStep);
+            ShowRunPreview(run);
             string outcome = run.StoppedEarly ? $"Relaxation stopped early at step {run.RelaxationSteps:N0}." :
                 $"Packing seeded and relaxed in {run.Duration.TotalSeconds:F2} s.";
             if (run.Packing != null)
@@ -273,7 +276,7 @@ internal sealed partial class GeneratorForm : Form
             });
 
             latestRun = run;
-            ShowResult(run);
+            ShowRunResults(run);
             string message = run.GenerationError != null ? $"Relaxation failed. {run.GenerationError}" : outcome;
             if (run.MetricsError != null)
                 message += $" Local statistics unavailable. {run.MetricsError}";
@@ -282,6 +285,8 @@ internal sealed partial class GeneratorForm : Form
         }
         finally
         {
+            playbackTimer.Stop();
+            currentPlayback = null;
             relaxationStop = null;
             relax.Text = "&Run Relaxation";
             relax.Enabled = false;
@@ -326,11 +331,22 @@ internal sealed partial class GeneratorForm : Form
 
     private void ShowResult(PackingRun? run)
     {
-        var packing = run?.Packing;
-        ShowPackingPreview(packing);
-        previewGroup.Text = packing == null ? "Preview" : run!.StoppedEarly
+        relaxationStatus.Visible = false;
+        ShowRunPreview(run);
+        ShowRunResults(run);
+    }
+
+    private void ShowRunPreview(PackingRun? run)
+    {
+        ShowPackingPreview(run?.Packing);
+        previewGroup.Text = run?.Packing == null ? "Preview" : run.StoppedEarly
             ? $"Preview — Stopped early at step {run.RelaxationSteps:N0}"
             : "Preview — Relaxed packing";
+    }
+
+    private void ShowRunResults(PackingRun? run)
+    {
+        var packing = run?.Packing;
         save.Enabled = packing != null;
         savePackingItem.Enabled = packing != null;
         if (packing == null || run == null)
@@ -568,7 +584,10 @@ internal sealed partial class GeneratorForm : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
+            playbackTimer.Dispose();
             tips.Dispose();
+        }
         base.Dispose(disposing);
     }
 

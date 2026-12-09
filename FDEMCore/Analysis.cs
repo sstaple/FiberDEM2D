@@ -422,7 +422,8 @@ namespace FDEMCore
 				perKEBreak, CancellationToken.None, out _);
 
 		protected int RunRelaxationStep(double dT, int nMaxSteps, int nStepsPerRecording, int nStepsWithoutDamping,
-			double dCoeff, double perKETol, double perKEBreak, CancellationToken stopToken, out bool stoppedEarly)
+			double dCoeff, double perKETol, double perKEBreak, CancellationToken stopToken, out bool stoppedEarly,
+			Action<int> stepCompleted = null)
 		{
 			int i = 1;
 			bool stopFlag = false;
@@ -472,6 +473,7 @@ namespace FDEMCore
 				if ((i >= nMaxSteps) || (perKE < perKETol) || maxKE.Equals(0.0)) {
 					stopFlag = true;
 				}
+				stepCompleted?.Invoke(i);
 				i++;
 			}
 			stoppedEarly = !stopFlag;
@@ -490,7 +492,7 @@ namespace FDEMCore
 			RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, perKETol, perKEBreak, CancellationToken.None, out _);
 
 		protected int RunRelaxationStep(double dT, int nMaxSteps, int nStepsPerRecording, double perKETol,
-			double perKEBreak, CancellationToken stopToken, out bool stoppedEarly)
+			double perKEBreak, CancellationToken stopToken, out bool stoppedEarly, Action<int> stepCompleted = null)
 		{
 			int i = 1;
 			bool stopFlag = false;
@@ -518,6 +520,7 @@ namespace FDEMCore
 				if ((i >= nMaxSteps) || (perKE < perKETol)) {
 					stopFlag = true;
 				}
+				stepCompleted?.Invoke(i);
 				i++;
 			}
 			stoppedEarly = !stopFlag;
@@ -795,7 +798,7 @@ namespace FDEMCore
 			Analyze(inlFibers, inCBoundary, myGrid, CancellationToken.None);
 
 		internal PackingRelaxationResult Analyze(List<Fiber> inlFibers, CellBoundary inCBoundary, Grid myGrid,
-			CancellationToken stopToken)
+			CancellationToken stopToken, Action<int> stepCompleted = null)
 		{
 			double [] dE = VectorMath.ScalarMultiply(1.0 / nStepsWithoutDamping, strain);
 			inCBoundary.StrainStep = dE;
@@ -806,8 +809,8 @@ namespace FDEMCore
 			bool stoppedEarly;
 			int steps = bIncreaseDamping
 				? RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, nStepsWithoutDamping, dCoeff, perKETol,
-					0.0, stopToken, out stoppedEarly)
-				: RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, perKETol, 0.0, stopToken, out stoppedEarly);
+					0.0, stopToken, out stoppedEarly, stepCompleted)
+				: RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, perKETol, 0.0, stopToken, out stoppedEarly, stepCompleted);
 			duration = DateTime.Now - startTime;
 			return new PackingRelaxationResult(steps, stoppedEarly);
 		}

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace FDEMPackingViewer;
@@ -68,12 +69,18 @@ public class PackingView : Control
         cell = cellBounds;
         circles = fibers;
         grid = placementGrid;
-        hasProjections = false;
-        foreach (PackingCircle fiber in circles)
-            hasProjections |= fiber.IsProjected;
+        hasProjections = fibers.Any(fiber => fiber.IsProjected);
 
         UpdateExtent();
         FitToView();
+    }
+
+    /// <summary>Updates a playback frame while retaining the seeded extent and the user's zoom.</summary>
+    protected void UpdatePackingCircles(IReadOnlyList<PackingCircle> fibers)
+    {
+        circles = fibers;
+        hasProjections |= fibers.Any(fiber => fiber.IsProjected);
+        Invalidate();
     }
 
     private void UpdateExtent()

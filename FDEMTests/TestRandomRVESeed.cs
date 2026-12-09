@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using FDEMCore;
@@ -40,6 +41,53 @@ namespace FDEMTests
                 Assert.That(image.CurrentPosition[1], Is.EqualTo(cornerFiber.CurrentPosition[1] + image.OPeriodicProjection[1]).Within(1e-9));
                 Assert.That(image.CurrentPosition[2], Is.EqualTo(cornerFiber.CurrentPosition[2] + image.OPeriodicProjection[2]).Within(1e-9));
             }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void StopFromStepObserverKeepsThatStep(bool duringOverlapRetry)
+        {
+            var options = new RandomRVEGenerationOptions
+            {
+                NRows = 4,
+                IsNRowsActuallyNFibers = true,
+                SolidBoundaryY = true,
+                SolidBoundaryZ = true,
+                DoNotAllowOverlaps = duringOverlapRetry,
+                MinSpacingBetweenFibers = 0.2,
+                NMaxSteps = duringOverlapRetry ? 2 : 100,
+                NUndampedSteps = 10,
+                PerKETol = 0
+            };
+            RandomPack packing = RandomRVEGenerationService.SeedPacking(options);
+            // Start with overlapping fibers so the natural loop and overlap retry have work to do.
+            double[][] centers = [[1.3, 2.1], [2.5, 2.1], [1.3, 3.3], [2.5, 3.3]];
+            for (int i = 0; i < centers.Length; i++)
+            {
+                Fiber fiber = packing.LFibers[i];
+                fiber.CurrentPosition = [fiber.CurrentPosition[0], centers[i][0], centers[i][1]];
+            }
+
+            using var stop = new CancellationTokenSource();
+            var observedSteps = new List<(int Pass, int Step)>();
+            double[][] positionsAtStop = null;
+            PackingRelaxationResult result = packing.RelaxSeededPacking(stop.Token, (pass, step, fibers) =>
+            {
+                observedSteps.Add((pass, step));
+                if (duringOverlapRetry ? pass == 2 : step == 4)
+                {
+                    positionsAtStop = fibers.Select(fiber => (double[])fiber.CurrentPosition.Clone()).ToArray();
+                    stop.Cancel();
+                }
+            });
+
+            (int Pass, int Step)[] expected = duringOverlapRetry
+                ? [(1, 1), (1, 2), (2, 1)]
+                : [(1, 1), (1, 2), (1, 3), (1, 4)];
+            Assert.That(observedSteps, Is.EqualTo(expected));
+            Assert.That(result, Is.EqualTo(new PackingRelaxationResult(expected.Length, StoppedEarly: true)));
+            Assert.That(packing.LFibers.Select(fiber => fiber.CurrentPosition), Is.EqualTo(positionsAtStop));
+            Assert.That(packing.LFibers.Select(fiber => fiber.Radius), Is.All.EqualTo(options.FiberRadius));
         }
 
         [TestCase(false)]
