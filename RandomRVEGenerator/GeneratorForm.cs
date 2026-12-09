@@ -4,6 +4,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FDEMCore;
@@ -24,7 +25,7 @@ internal sealed partial class GeneratorForm : Form
     private readonly ComboBox boundaryY = Choice("Periodic", "Solid");
     private readonly ComboBox boundaryZ = Choice("Periodic", "Solid");
     private readonly ComboBox countMode = Choice("Total fibers", "Rows");
-    private readonly ComboBox sizingMode = Choice("Aspect ratio", "Fixed cell height");
+    private readonly ComboBox sizingMode = Choice("Aspect ratio", "Fixed height");
     private readonly NumericUpDown cellHeight = Number(1m, 0.00000001m, decimal.MaxValue, 5, 0.05m);
     private readonly CheckBox noOverlaps = new() { Text = "Disallow overlaps", AutoSize = true };
     private readonly Button seed = new() { Text = "S&eed Packing", AutoSize = true };
@@ -41,18 +42,24 @@ internal sealed partial class GeneratorForm : Form
     {
         AutoEllipsis = true, Dock = DockStyle.Fill, Text = "Seed a packing to begin.", TextAlign = ContentAlignment.MiddleLeft
     };
-    private readonly ToolTip tips = new();
+    private readonly ToolTip tips = new() { AutoPopDelay = 20000 };
     private readonly Label[] values = new Label[10];
-    private readonly TableLayoutPanel settingsLayout;
+    private readonly TabControl settingsTabs = new()
+    {
+        Dock = DockStyle.Fill, Multiline = true, Padding = new Point(4, 3)
+    };
     private readonly GroupBox previewGroup;
     private readonly string journalPath;
     private readonly Label radiusLabel;
     private readonly Label countLabel;
+    private readonly Label aspectRatioLabel;
+    private readonly Label cellHeightLabel;
     private string workingFolder = Environment.CurrentDirectory;
     private string? inputName;
     private RandomRVEInputDocument? inputDocument;
     private SeededPacking? pendingSeed;
     private PackingRun? latestRun;
+    private CancellationTokenSource? relaxationStop;
 
     public GeneratorForm(string journalPath)
     {
@@ -67,7 +74,7 @@ internal sealed partial class GeneratorForm : Form
         {
             Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 2, RowCount = 4
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 324));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 304));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
@@ -77,86 +84,66 @@ internal sealed partial class GeneratorForm : Form
         AddFileMenu();
 
         var geometry = SettingsFields();
-        radiusLabel = AddInput(geometry, "Fiber radius", radius);
-        AddInput(geometry, "Target fiber fraction (%)", volumeFraction);
-        AddInput(geometry, "Count mode", countMode);
-        countLabel = AddInput(geometry, "Fiber count", fiberCount);
-        AddInput(geometry, "Cell sizing", sizingMode);
-        AddInput(geometry, "Height / width", aspectRatio);
-        AddInput(geometry, "Fixed cell height (Z)", cellHeight);
-        AddInput(geometry, "Y boundary", boundaryY);
-        AddInput(geometry, "Z boundary", boundaryZ);
+        radiusLabel = AddInput(geometry, "Fiber radius", radius, InputHelp.FiberRadius);
+        AddInput(geometry, "Target fraction (%)", volumeFraction, InputHelp.TargetFraction,
+            helpName: "Target fiber volume fraction");
+        AddInput(geometry, "Count mode", countMode, InputHelp.CountMode);
+        countLabel = AddInput(geometry, "Fiber count", fiberCount, InputHelp.FiberCount,
+            indent: 1, helpName: "Fiber count or rows");
+        AddInput(geometry, "Cell sizing", sizingMode, InputHelp.CellSizing);
+        aspectRatioLabel = AddInput(geometry, "Height / width", aspectRatio, InputHelp.AspectRatio,
+            indent: 1, helpName: "Cell aspect ratio");
+        cellHeightLabel = AddInput(geometry, "Fixed height (Z)", cellHeight, InputHelp.CellHeight,
+            indent: 1, helpName: "Fixed cell height");
+        AddInput(geometry, "Y boundary", boundaryY, InputHelp.BoundaryY);
+        AddInput(geometry, "Z boundary", boundaryZ, InputHelp.BoundaryZ);
+        AddWallClearance(geometry);
         AddMixtureEditor(geometry);
 
         var seeding = SettingsFields();
-        AddInput(seeding, "Placement subdivision", subdivision);
-        AddInput(seeding, "Placement margin", placementMargin);
+        AddInput(seeding, "Placement subdivision", subdivision, InputHelp.PlacementSubdivision);
+        AddInput(seeding, "Placement margin", placementMargin, InputHelp.PlacementMargin);
 
-        var tabs = new TabControl { Dock = DockStyle.Fill, Multiline = true };
-        tabs.TabPages.Add(SettingsTab("Geometry", geometry));
-        tabs.TabPages.Add(SettingsTab("Seeding", seeding));
-        tabs.TabPages.Add(CreateRelaxationTab());
-        tabs.TabPages.Add(CreateBatchTab());
+        settingsTabs.TabPages.Add(SettingsTab("Geometry", geometry));
+        settingsTabs.TabPages.Add(SettingsTab("Seeding", seeding));
+        settingsTabs.TabPages.Add(CreateRelaxationTab());
+        settingsTabs.TabPages.Add(CreateBatchTab());
 
         var actions = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.TopDown
+            Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(2, 3, 2, 3)
         };
-        actions.Controls.AddRange([seed, relax, save]);
-        settingsLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        foreach (Button action in new[] { seed, relax, save })
+        {
+            action.Margin = new Padding(1, 3, 1, 3);
+            actions.Controls.Add(action);
+        }
+        var settingsLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         settingsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         settingsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        settingsLayout.Controls.Add(tabs, 0, 0);
+        settingsLayout.Controls.Add(settingsTabs, 0, 0);
         settingsLayout.Controls.Add(actions, 0, 1);
-        layout.Controls.Add(Group("Settings", settingsLayout), 0, 0);
-
-        var results = new TableLayoutPanel
+        var sidebar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0)
         };
-        results.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        results.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var settingsGroup = Group("Settings", settingsLayout);
+        settingsGroup.Padding = new Padding(4, 6, 4, 8);
+        sidebar.Controls.Add(settingsGroup, 0, 0);
+        sidebar.Controls.Add(CreateStatisticsGroup(), 0, 1);
+        layout.Controls.Add(sidebar, 0, 0);
+
         var previewLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         previewLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         previewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        previewLayout.Controls.Add(gridToggle, 0, 0);
+        previewLayout.Controls.Add(HelpBeside(gridToggle, "Placement grid", InputHelp.PlacementGrid), 0, 0);
         previewLayout.Controls.Add(preview, 0, 1);
         preview.ShowPlacementGrid = gridToggle.Checked;
         gridToggle.CheckedChanged += (_, _) => preview.ShowPlacementGrid = gridToggle.Checked;
-        tips.SetToolTip(subdivision, "FPerSquare. Smaller values can create more placement cells.");
-        tips.SetToolTip(placementMargin, "Margin. The inset is this value times the maximum fiber radius.");
         previewGroup = Group("Preview", previewLayout);
-        results.Controls.Add(previewGroup, 0, 0);
-
-        var statistics = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(5, 3, 5, 3)
-        };
-        statistics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 71));
-        statistics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 29));
-        string[] names =
-        [
-            "Requested fiber fraction", "Achieved fiber fraction (nominal)", "Fiber count", "Cell width × height",
-            "Local fiber fraction median", "Local fiber fraction IQR", "Fiber-rich cluster area share",
-            "Matrix-rich cluster area share", "Fiber-rich clusters per fiber", "Matrix-rich clusters per fiber"
-        ];
-        statistics.RowCount = names.Length;
-        for (int i = 0; i < names.Length; i++)
-        {
-            Label label = LabelFor(names[i]);
-            values[i] = LabelFor("—");
-            values[i].AccessibleName = names[i];
-            statistics.Controls.Add(label, 0, i);
-            statistics.Controls.Add(values[i], 1, i);
-        }
-
-        tips.SetToolTip(statistics.Controls[2], "Sum of the original fiber areas divided by cell area. Overlap is counted in each fiber’s area.");
-        AddFullWidth(statistics, LabelFor("Local and cluster metrics use triangulation with the same edge treatment for all wall modes."));
-        GroupBox statsGroup = Group("Statistics", statistics);
-        statsGroup.AutoSize = true;
-        statsGroup.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        results.Controls.Add(statsGroup, 0, 1);
-        layout.Controls.Add(results, 1, 0);
+        layout.Controls.Add(previewGroup, 1, 0);
 
         AddFooter(layout, status, 1);
         workingFolderDisplay.AccessibleName = "Working folder";
@@ -178,7 +165,19 @@ internal sealed partial class GeneratorForm : Form
         sizingMode.SelectedIndexChanged += (_, _) => GeometryModeChanged();
         UpdateGeometryModes();
         seed.Click += async (_, _) => await SeedAsync();
-        relax.Click += async (_, _) => await RelaxAsync();
+        relax.Click += async (_, _) =>
+        {
+            if (relaxationStop is { } request)
+            {
+                request.Cancel();
+                relax.Enabled = false;
+                SetStatus("Stopping after the current step…");
+            }
+            else
+            {
+                await RelaxAsync();
+            }
+        };
         save.Click += (_, _) => SavePacking();
         AcceptButton = seed;
     }
@@ -243,16 +242,26 @@ internal sealed partial class GeneratorForm : Form
         if (pendingSeed is not { } seeded)
             return;
 
+        using var request = new CancellationTokenSource();
+        relaxationStop = request;
         pendingSeed = null;
-        relax.Enabled = false;
         SetBusy(true);
+        relax.Text = "S&top Relaxation";
+        relax.Enabled = true;
         SetStatus("Relaxing the displayed packing…");
         var run = new PackingRun(seeded.Options);
         try
         {
+            await Task.Run(() => run.Relax(seeded.Packing, seeded.Duration, request.Token));
+            relax.Enabled = false;
+            string outcome = run.StoppedEarly ? $"Relaxation stopped early at step {run.RelaxationSteps:N0}." :
+                $"Packing seeded and relaxed in {run.Duration.TotalSeconds:F2} s.";
+            if (run.Packing != null)
+                SetStatus(outcome + " Calculating statistics…");
+
             await Task.Run(() =>
             {
-                run.Relax(seeded.Packing, seeded.Duration);
+                run.Measure();
                 try
                 {
                     RunJournal.Append(journalPath, run);
@@ -265,14 +274,17 @@ internal sealed partial class GeneratorForm : Form
 
             latestRun = run;
             ShowResult(run);
-            string message = run.GenerationError != null ? $"Relaxation failed. {run.GenerationError}" :
-                run.MetricsError != null ? $"Packing relaxed. Local statistics unavailable. {run.MetricsError}" :
-                $"Packing seeded and relaxed in {run.Duration.TotalSeconds:F2} s.";
+            string message = run.GenerationError != null ? $"Relaxation failed. {run.GenerationError}" : outcome;
+            if (run.MetricsError != null)
+                message += $" Local statistics unavailable. {run.MetricsError}";
             SetStatus(run.JournalError == null ? message + " Run recorded." :
                 $"{message} Run history could not be saved. {run.JournalError.Message}");
         }
         finally
         {
+            relaxationStop = null;
+            relax.Text = "&Run Relaxation";
+            relax.Enabled = false;
             SetBusy(false);
         }
     }
@@ -316,7 +328,9 @@ internal sealed partial class GeneratorForm : Form
     {
         var packing = run?.Packing;
         ShowPackingPreview(packing);
-        previewGroup.Text = packing == null ? "Preview" : "Preview — Relaxed packing";
+        previewGroup.Text = packing == null ? "Preview" : run!.StoppedEarly
+            ? $"Preview — Stopped early at step {run.RelaxationSteps:N0}"
+            : "Preview — Relaxed packing";
         save.Enabled = packing != null;
         savePackingItem.Enabled = packing != null;
         if (packing == null || run == null)
@@ -450,12 +464,10 @@ internal sealed partial class GeneratorForm : Form
     private void UpdateGeometryModes()
     {
         bool fixedHeight = sizingMode.SelectedIndex == 1;
-        aspectRatio.Enabled = !fixedHeight;
-        cellHeight.Enabled = fixedHeight;
+        SetInputVisibility(aspectRatioLabel, aspectRatio, !fixedHeight);
+        SetInputVisibility(cellHeightLabel, cellHeight, fixedHeight);
         countLabel.Text = countMode.SelectedIndex == 0 ? "Fiber count" : "Fiber rows";
         fiberCount.AccessibleName = countLabel.Text;
-        tips.SetToolTip(fiberCount, countMode.SelectedIndex == 0 ? "" :
-            "The requested fiber count is the number of rows squared.");
     }
 
     private void ChooseInputDestination()
@@ -513,7 +525,8 @@ internal sealed partial class GeneratorForm : Form
 
     private void SetBusy(bool busy)
     {
-        settingsLayout.Enabled = !busy;
+        settingsTabs.Enabled = !busy;
+        seed.Enabled = !busy;
         fileMenu.Enabled = !busy;
     }
 
@@ -545,7 +558,7 @@ internal sealed partial class GeneratorForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
-        if (!settingsLayout.Enabled && e.CloseReason == CloseReason.UserClosing)
+        if (!settingsTabs.Enabled && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
             SetStatus("The packing task is still in progress.");
@@ -565,22 +578,52 @@ internal sealed partial class GeneratorForm : Form
         tips.SetToolTip(status, message);
     }
 
-    private static Label AddInput(TableLayoutPanel container, string name, Control control)
+    private Label AddInput(TableLayoutPanel container, string name, Control control, string definition,
+        int indent = 0, string? helpName = null)
     {
         int row = container.RowCount++;
         Label label = LabelFor(name);
-        label.Anchor = AnchorStyles.Left;
-        control.Dock = DockStyle.Fill;
-        control.AccessibleName = name;
-        container.Controls.Add(label, 0, row);
+        string title = helpName ?? name;
+        var caption = HelpBeside(label, title, definition);
+        IndentSetting(caption, indent);
+        if (control is NumericUpDown)
+            control.Anchor = AnchorStyles.Right;
+        else
+            control.Dock = DockStyle.Fill;
+        control.Margin = new Padding(3, 2, 3, 2);
+        control.AccessibleName = title;
+        SetHelp(control, title, definition);
+        container.Controls.Add(caption, 0, row);
         container.Controls.Add(control, 1, row);
         return label;
     }
 
-    private static void AddFullWidth(TableLayoutPanel container, Control control)
+    private Control AddCheckbox(TableLayoutPanel container, CheckBox option, string definition, int indent = 0)
     {
+        Control caption = HelpBeside(option, option.Text, definition);
+        AddFullWidth(container, caption, indent);
+        return caption;
+    }
+
+    private static void SetInputVisibility(Label label, Control input, bool visible)
+    {
+        label.Parent!.Visible = visible;
+        input.Visible = visible;
+    }
+
+    private static void AddFullWidth(TableLayoutPanel container, Control control, int indent = 0)
+    {
+        IndentSetting(control, indent);
         container.Controls.Add(control, 0, container.RowCount++);
         container.SetColumnSpan(control, 2);
+    }
+
+    private static void IndentSetting(Control control, int level)
+    {
+        const int indentPerLevel = 12;
+        Padding margin = control.Margin;
+        margin.Left += level * indentPerLevel;
+        control.Margin = margin;
     }
 
     private static void AddFooter(TableLayoutPanel layout, Control control, int row)
@@ -599,7 +642,11 @@ internal sealed partial class GeneratorForm : Form
     }
 
     private static NumericUpDown Number(decimal value, decimal minimum, decimal maximum, int decimals, decimal increment) =>
-        new() { Minimum = minimum, Maximum = maximum, Value = value, DecimalPlaces = decimals, Increment = increment };
+        new()
+        {
+            Minimum = minimum, Maximum = maximum, Value = value, DecimalPlaces = decimals, Increment = increment,
+            Width = 88, TextAlign = HorizontalAlignment.Right
+        };
 
     private static ComboBox Choice(params string[] items)
     {

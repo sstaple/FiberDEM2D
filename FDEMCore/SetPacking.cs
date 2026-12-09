@@ -15,6 +15,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 
 
 namespace FDEMCore
@@ -562,14 +563,35 @@ namespace FDEMCore
 		}
 
 		/// <summary>Relaxes the existing placement prepared by RandomRVEGenerationService.SeedPacking.</summary>
-		public void RelaxSeededPacking()
+		public void RelaxSeededPacking() => RelaxSeededPacking(CancellationToken.None);
+
+		/// <summary>Stops between solver steps and finalizes the packing at its current positions.</summary>
+		public PackingRelaxationResult RelaxSeededPacking(CancellationToken stopToken)
 		{
 			if (!awaitingRelaxation)
 				throw new InvalidOperationException("Create a seed packing before running relaxation.");
 
 			awaitingRelaxation = false;
-			RelaxFibers(fiberParams, boundary);
+			PackingRelaxationResult result = stopToken.IsCancellationRequested
+				? new PackingRelaxationResult(0, StoppedEarly: true)
+				: RelaxFibers(fiberParams, boundary, stopToken);
+			if (result.StoppedEarly)
+			{
+				// The last position correction occurs after the solver's contact search.
+				// Rebuild the periodic images at the retained positions using the actual fiber radii.
+				foreach (Fiber fiber in lFibers)
+				{
+					fiber.ClearProjectedFibers();
+					foreach (CellWall wall in boundary.Walls)
+					{
+						if (wall.BoundaryType == BoundaryType.Periodic)
+							wall.CheckContact(fiber);
+					}
+					fiber.Position[0] = fiber.CurrentPosition;
+				}
+			}
 			CompletePacking();
+			return result;
 		}
 
 		protected override void SetFibers(FiberParameters fParams, ref CellBoundary cb)
@@ -594,10 +616,11 @@ namespace FDEMCore
 			cb = new CellBoundary(new double[3] { fParams.l, width, height }, bottomLeftBackCorner, boundaryTypes: boundaryTypes);
 		}
 
-		private void RelaxFibers(FiberParameters fParams, CellBoundary cb)
+		private PackingRelaxationResult RelaxFibers(FiberParameters fParams, CellBoundary cb,
+			CancellationToken stopToken = default)
 		{
 			Grid grid = SetGrid(2 * fParams.MaxR, fParams.MaxR, cb, new double[6]);
-			RelaxationStep(ref lFibers, grid, cb);
+			return RelaxationStep(lFibers, grid, cb, stopToken);
 		}
 
 		protected override void SetNRows(int inNRows){
@@ -608,7 +631,8 @@ namespace FDEMCore
 		}
 		//Run Relaxation Analysis
 		//Assign lStoppedFibers postions to RanFibers
-		private void RelaxationStep(ref List<Fiber> inlRandFibers, Grid inGrid, CellBoundary inCellBoundary)
+		private PackingRelaxationResult RelaxationStep(List<Fiber> inlRandFibers, Grid inGrid,
+			CellBoundary inCellBoundary, CancellationToken stopToken)
 		{
 			int nSS = (int)(nMaxSteps/100);
 			double EoM = 1.0;
@@ -643,10 +667,10 @@ namespace FDEMCore
 			//Now, create a new analysis to relax the fibers then run it
 			RelaxationStepAnalysis preLoadAnalysis = new RelaxationStepAnalysis(new double[6], DTscaled, nMaxSteps, nSS, nUndampedSteps,
 			                                                                    increasingDampingCoeff, perKETol, cParams);
-			preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid);
+			PackingRelaxationResult result = preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid, stopToken);
 
             //Check that there are no overlaps if that is one of the options
-            if (doNotAllowOverlaps)
+            if (doNotAllowOverlaps && !result.StoppedEarly)
             {
 				//Check if there are overlaps
 				int nInitialOverlaps = 0;
@@ -664,19 +688,22 @@ namespace FDEMCore
                     {
 						fiber.StopObject();
                     }
-					//Run another relaxation with same parameters
-					preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid);
-
-					//Check again: if there are still overlaps, return an error
-					//Count # of overlaps
-					int nOverlaps = 0;
-					foreach (FToFRelation spring in preLoadAnalysis.LSprings)
+					// A stop request during the overlap check can prevent the retry altogether.
+					PackingRelaxationResult retry = stopToken.IsCancellationRequested
+						? new PackingRelaxationResult(0, StoppedEarly: true)
+						: preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid, stopToken);
+					result = new PackingRelaxationResult(result.CompletedSteps + retry.CompletedSteps, retry.StoppedEarly);
+					if (!result.StoppedEarly)
 					{
-						nOverlaps = spring.CurrentlyInContact(minSpacingBetweenFibers) ? nOverlaps + 1 : nOverlaps;
-					}
-                    if (nOverlaps > 0)
-                    {
-						throw new Exception($"Had {nInitialOverlaps} overlap(s) initially, and still has {nOverlaps} overlap(s) after re-run of relaxation analysis");
+						int nOverlaps = 0;
+						foreach (FToFRelation spring in preLoadAnalysis.LSprings)
+						{
+							nOverlaps = spring.CurrentlyInContact(minSpacingBetweenFibers) ? nOverlaps + 1 : nOverlaps;
+						}
+						if (nOverlaps > 0)
+						{
+							throw new Exception($"Had {nInitialOverlaps} overlap(s) initially, and still has {nOverlaps} overlap(s) after re-run of relaxation analysis");
+						}
 					}
 				}
 				
@@ -727,6 +754,7 @@ namespace FDEMCore
 			//PlotStresses((int)(nUndampedSteps/nSS), DTscaled, preLoadAnalysis);
 			//preLoadAnalysis.PlotKE();
 
+			return result;
 		}
 
 		public static void ReadAndSetRandomPackingOptions(string[] temp, RandomPack myRanPack)

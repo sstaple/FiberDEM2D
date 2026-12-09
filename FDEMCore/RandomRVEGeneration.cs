@@ -6,6 +6,9 @@ namespace FDEMCore
     [Serializable]
     public sealed record FiberPlacementGrid(double Width, double Height, int Subdivisions, double Inset);
 
+    /// <summary>The number of completed solver steps and whether a stop request ended relaxation early.</summary>
+    public readonly record struct PackingRelaxationResult(long CompletedSteps, bool StoppedEarly);
+
     /// <summary>
     /// Strongly-typed options for generating a random RVE (representative volume element) of fibers.
     /// This mirrors the set of options that can be supplied through the random-RVE input file

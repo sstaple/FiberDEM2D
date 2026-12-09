@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using FDEMCore;
 using NUnit.Framework;
 
@@ -7,6 +8,40 @@ namespace FDEMTests
 {
     public class TestRandomRVESeed
     {
+        [TestCase(false, 3)]
+        [TestCase(true, 1)]
+        public void StopBeforeFirstStepFinalizesTheSeed(bool solidZ, int projectedCopies)
+        {
+            var options = new RandomRVEGenerationOptions
+            {
+                NRows = 36,
+                IsNRowsActuallyNFibers = true,
+                SolidBoundaryZ = solidZ,
+                DoNotAllowOverlaps = true,
+                MinSpacingBetweenFibers = 0.1
+            };
+            RandomPack packing = RandomRVEGenerationService.SeedPacking(options);
+            Fiber cornerFiber = packing.LFibers[0];
+            cornerFiber.CurrentPosition = [cornerFiber.CurrentPosition[0], cornerFiber.Radius / 2, cornerFiber.Radius / 2];
+            double[][] seedPositions = packing.LFibers.Select(fiber => (double[])fiber.CurrentPosition.Clone()).ToArray();
+
+            using var stop = new CancellationTokenSource();
+            stop.Cancel();
+            PackingRelaxationResult result = packing.RelaxSeededPacking(stop.Token);
+
+            Assert.That(result, Is.EqualTo(new PackingRelaxationResult(0, StoppedEarly: true)));
+            Assert.That(packing.TheGrid, Is.Not.Null);
+            Assert.That(packing.FVolFraction, Is.EqualTo(options.FiberVolumeFraction).Within(1e-9));
+            Assert.That(packing.LFibers.Select(fiber => fiber.CurrentPosition), Is.EqualTo(seedPositions));
+            Assert.That(cornerFiber.HasProjectedFibers, Is.True);
+            Assert.That(cornerFiber.ProjectedFibers, Has.Count.EqualTo(projectedCopies));
+            foreach (ProjectedFiber image in cornerFiber.ProjectedFibers)
+            {
+                Assert.That(image.CurrentPosition[1], Is.EqualTo(cornerFiber.CurrentPosition[1] + image.OPeriodicProjection[1]).Within(1e-9));
+                Assert.That(image.CurrentPosition[2], Is.EqualTo(cornerFiber.CurrentPosition[2] + image.OPeriodicProjection[2]).Within(1e-9));
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RelaxationUsesThePreparedFiberInstances(bool solidWalls)

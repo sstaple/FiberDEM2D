@@ -15,9 +15,10 @@ namespace RandomRVEGenerator;
 
 internal static class RunJournal
 {
+    // Use a new file so earlier generator builds can keep writing their original CSV schema.
     public static string FilePath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FiberDEM2D", "RandomRVEGenerator", "runs.csv");
+        "FiberDEM2D", "RandomRVEGenerator", "runs-v2.csv");
 
     private const string Header =
         "run_id,started_utc,status,error,generator_version,metrics_version," +
@@ -25,19 +26,17 @@ internal static class RunJournal
         "min_fiber_spacing,disallow_overlaps,settings_json," +
         "fiber_count,width_y,height_z,achieved_vf_nominal,generation_seconds," +
         "local_vf_median,local_vf_iqr,fiber_cluster_area_share,matrix_rich_cluster_area_share," +
-        "fiber_clusters_per_fiber,matrix_rich_clusters_per_fiber";
+        "fiber_clusters_per_fiber,matrix_rich_clusters_per_fiber,relaxation_steps";
 
     public static void Append(string path, PackingRun run)
     {
         var settings = run.Options;
         var packing = run.Packing;
         var metrics = run.Metrics;
-        string status = run.GenerationError != null ? "generation_failed" :
-            run.MetricsError != null ? "metrics_unavailable" : "complete";
         object?[] fields =
         [
             run.Id.ToString("N"), run.StartedUtc.ToString("O", CultureInfo.InvariantCulture),
-            status, (run.GenerationError ?? run.MetricsError)?.ReplaceLineEndings(" "),
+            run.Status, (run.GenerationError ?? run.MetricsError)?.ReplaceLineEndings(" "),
             VersionOf(typeof(RandomRVEGenerationService)), VersionOf(typeof(RVEMetricsService)),
             settings.FiberRadius, settings.FiberVolumeFraction,
             settings.IsNRowsActuallyNFibers ? settings.NRows : (long)settings.NRows * settings.NRows, settings.RVEHOverW,
@@ -45,7 +44,7 @@ internal static class RunJournal
             settings.MinSpacingBetweenFibers, settings.DoNotAllowOverlaps, JsonSerializer.Serialize(settings),
             packing?.LFibers.Count, packing?.Width, packing?.Height, packing?.FVolFraction, run.Duration.TotalSeconds,
             metrics?.VfMedian, metrics?.VfIqr, metrics?.FCAreaDensity, metrics?.MRCAreaDensity,
-            metrics?.FCNumberDensity, metrics?.MRCNumberDensity
+            metrics?.FCNumberDensity, metrics?.MRCNumberDensity, run.RelaxationSteps
         ];
 
         string row = string.Join(",", fields.Select(FormatField)) + Environment.NewLine;

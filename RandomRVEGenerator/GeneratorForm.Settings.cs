@@ -42,13 +42,13 @@ internal sealed partial class GeneratorForm
 
     private void AddMixtureEditor(TableLayoutPanel fields)
     {
-        AddFullWidth(fields, useRadiusMixture);
-        radiusMixture.Columns.Add(new DataGridViewTextBoxColumn { Name = "Radius", HeaderText = "Radius" });
-        radiusMixture.Columns.Add(new DataGridViewTextBoxColumn { Name = "Share", HeaderText = "Share (%)" });
-        AddFullWidth(fields, radiusMixture);
+        AddCheckbox(fields, useRadiusMixture, InputHelp.RadiusMixture);
+        AddMixtureColumn("Radius", "Radius", "Mixture fiber radius", InputHelp.MixtureRadius);
+        AddMixtureColumn("Share", "Share (%)", "Mixture share by fiber count", InputHelp.MixtureShare);
+        AddFullWidth(fields, radiusMixture, indent: 1);
         mixtureActions.Controls.AddRange([addRadius, removeRadius]);
-        AddFullWidth(fields, mixtureActions);
-        AddFullWidth(fields, mixtureTotal);
+        AddFullWidth(fields, mixtureActions, indent: 1);
+        AddFullWidth(fields, mixtureTotal, indent: 1);
 
         useRadiusMixture.CheckedChanged += (_, _) =>
         {
@@ -76,27 +76,52 @@ internal sealed partial class GeneratorForm
         UpdateMixtureControls();
     }
 
+    private void AddMixtureColumn(string name, string label, string title, string definition)
+    {
+        var column = new DataGridViewTextBoxColumn
+        {
+            Name = name, HeaderText = label + " ⓘ", ToolTipText = HelpText(title, definition),
+            SortMode = DataGridViewColumnSortMode.NotSortable
+        };
+        radiusMixture.Columns.Add(column);
+        radiusMixture.ColumnHeaderMouseClick += (_, e) =>
+        {
+            if (e.ColumnIndex == column.Index && e.Button == MouseButtons.Left)
+                ShowHelp(title, definition);
+        };
+    }
+
+    private void AddWallClearance(TableLayoutPanel geometry)
+    {
+        Label wallClearanceLabel = AddInput(geometry, "Wall clearance", wallClearance, InputHelp.WallClearance, indent: 1);
+
+        void UpdateWallClearanceVisibility()
+        {
+            bool hasSolidBoundary = boundaryY.SelectedIndex == 1 || boundaryZ.SelectedIndex == 1;
+            SetInputVisibility(wallClearanceLabel, wallClearance, hasSolidBoundary);
+            if (wallClearance.Visible && geometry.Parent is TabPage geometryTab)
+                geometryTab.ScrollControlIntoView(wallClearance);
+        }
+
+        boundaryY.SelectedIndexChanged += (_, _) => UpdateWallClearanceVisibility();
+        boundaryZ.SelectedIndexChanged += (_, _) => UpdateWallClearanceVisibility();
+        UpdateWallClearanceVisibility();
+        wallClearance.ValueChanged += (_, _) => InvalidateSeed();
+    }
+
     private TabPage CreateRelaxationTab()
     {
         var fields = SettingsFields();
-        AddInput(fields, "Minimum fiber spacing", spacing);
-        AddInput(fields, "Wall clearance", wallClearance);
-        AddFullWidth(fields, noOverlaps);
-        AddInput(fields, "Contact damping", contactDamping);
-        AddInput(fields, "Global damping", globalDamping);
-        AddInput(fields, "Damping increment", dampingIncrement);
-        AddInput(fields, "Max relaxation steps", maxSteps);
-        AddInput(fields, "Undamped steps", undampedSteps);
-        AddInput(fields, "Kinetic energy cutoff (%)", kineticCutoff);
-        tips.SetToolTip(wallClearance, "MinBoundarySpacing. Minimum fiber clearance at solid walls.");
-        tips.SetToolTip(contactDamping, "ConDamp");
-        tips.SetToolTip(globalDamping, "GlobDamp");
-        tips.SetToolTip(dampingIncrement, "IncrDamp");
-        tips.SetToolTip(maxSteps, "MaxSteps");
-        tips.SetToolTip(undampedSteps, "UndampedSteps");
-        tips.SetToolTip(kineticCutoff, "perKECutoff. Relaxation can stop when kinetic energy falls below this percentage of its peak.");
+        AddInput(fields, "Min. fiber spacing", spacing, InputHelp.MinFiberSpacing, helpName: "Minimum fiber spacing");
+        AddCheckbox(fields, noOverlaps, InputHelp.NoOverlaps);
+        AddInput(fields, "Contact damping", contactDamping, InputHelp.ContactDamping);
+        AddInput(fields, "Global damping", globalDamping, InputHelp.GlobalDamping);
+        AddInput(fields, "Damping increment", dampingIncrement, InputHelp.DampingIncrement);
+        AddInput(fields, "Max relaxation steps", maxSteps, InputHelp.MaxSteps);
+        AddInput(fields, "Undamped steps", undampedSteps, InputHelp.UndampedSteps);
+        AddInput(fields, "Energy cutoff (%)", kineticCutoff, InputHelp.KineticCutoff, helpName: "Kinetic energy cutoff");
 
-        foreach (NumericUpDown number in new[] { wallClearance, contactDamping, globalDamping, dampingIncrement,
+        foreach (NumericUpDown number in new[] { contactDamping, globalDamping, dampingIncrement,
             maxSteps, undampedSteps, kineticCutoff })
             number.ValueChanged += (_, _) => InvalidateSeed();
 
@@ -107,7 +132,7 @@ internal sealed partial class GeneratorForm
     {
         var fields = new TableLayoutPanel
         {
-            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(4)
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(4, 4, 2, 4)
         };
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
@@ -135,7 +160,6 @@ internal sealed partial class GeneratorForm
         bool enabled = useRadiusMixture.Checked;
         radius.Enabled = !enabled;
         radiusLabel.Text = enabled ? "Fiber radius (mixed)" : "Fiber radius";
-        tips.SetToolTip(radiusLabel, enabled ? "Edit the radii in the mixture table." : "");
         radiusMixture.Enabled = enabled;
         radiusMixture.Visible = enabled;
         mixtureActions.Visible = enabled;

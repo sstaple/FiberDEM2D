@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using FDEMCore;
 using FDEMPackingViewer;
 
@@ -13,6 +14,9 @@ internal sealed class PackingPreview : PackingView
     {
         EmptyMessage = "Seed a packing to preview it.";
     }
+
+    protected override Color FiberColor => Color.FromArgb(210, 183, 183, 183);
+    protected override Color ProjectionColor => Color.FromArgb(190, 120, 120, 120);
 
     public void ShowPacking(RandomPack? packing, bool isSeed = false)
     {

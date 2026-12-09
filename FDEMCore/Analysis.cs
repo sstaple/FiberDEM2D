@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using RandomMath;
 using FDEMCore.Contact;
 
@@ -416,7 +417,12 @@ namespace FDEMCore
 			lSprings = interactions.LSprings;
 		}
 		
-		protected int RunRelaxationStep(double dT, int nMaxSteps, int nStepsPerRecording, int nStepsWithoutDamping, double dCoeff, double perKETol, double perKEBreak=0.0)
+		protected int RunRelaxationStep(double dT, int nMaxSteps, int nStepsPerRecording, int nStepsWithoutDamping, double dCoeff, double perKETol, double perKEBreak=0.0) =>
+			RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, nStepsWithoutDamping, dCoeff, perKETol,
+				perKEBreak, CancellationToken.None, out _);
+
+		protected int RunRelaxationStep(double dT, int nMaxSteps, int nStepsPerRecording, int nStepsWithoutDamping,
+			double dCoeff, double perKETol, double perKEBreak, CancellationToken stopToken, out bool stoppedEarly)
 		{
 			int i = 1;
 			bool stopFlag = false;
@@ -432,8 +438,8 @@ namespace FDEMCore
 				lFibers[j].GlobalDampingCoeff = 0.0; 
 			}
 			
-			while (!stopFlag) {
-				//Run a step
+			// Stop only between iterations so all updates for the current step are retained.
+			while (!stopFlag && !stopToken.IsCancellationRequested) {
 				SingleStep(i, nStepsPerRecording, 1, dT);
 				
 				//Get kinetic energy
@@ -468,6 +474,8 @@ namespace FDEMCore
 				}
 				i++;
 			}
+			stoppedEarly = !stopFlag;
+
 			//Reset the global damping back to the original value
 			for (int j = 0; j < lFibers.Count; j++) {
 				lFibers[j].GlobalDampingCoeff = GlobDampingFactors[j];
@@ -478,15 +486,19 @@ namespace FDEMCore
 			return (i - 1);
 		}
 		
-		protected int RunRelaxationStep(double dT, int nMaxSteps,int nStepsPerRecording, double perKETol, double perKEBreak = 0.0)
+		protected int RunRelaxationStep(double dT, int nMaxSteps,int nStepsPerRecording, double perKETol, double perKEBreak = 0.0) =>
+			RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, perKETol, perKEBreak, CancellationToken.None, out _);
+
+		protected int RunRelaxationStep(double dT, int nMaxSteps, int nStepsPerRecording, double perKETol,
+			double perKEBreak, CancellationToken stopToken, out bool stoppedEarly)
 		{
 			int i = 1;
 			bool stopFlag = false;
 			double maxKE = 0;
 			double perKE;// = 1;
 			
-			while (!stopFlag) {
-				//Run a step
+			// Stop only between iterations so all updates for the current step are retained.
+			while (!stopFlag && !stopToken.IsCancellationRequested) {
 				SingleStep(i, nStepsPerRecording, 1, dT);
 				
 				//Get kinetic energy
@@ -508,6 +520,8 @@ namespace FDEMCore
 				}
 				i++;
 			}
+			stoppedEarly = !stopFlag;
+
 			//stop the fibers
 			for (int j = 0; j < lFibers.Count; j++) {
 				lFibers[j].StopObject();
@@ -777,22 +791,25 @@ namespace FDEMCore
 			sType = "RelaxationStepAnalysis";
 		}
 
-		override public void Analyze(List<Fiber> inlFibers,  CellBoundary inCBoundary, Grid myGrid){
-			
+		override public void Analyze(List<Fiber> inlFibers, CellBoundary inCBoundary, Grid myGrid) =>
+			Analyze(inlFibers, inCBoundary, myGrid, CancellationToken.None);
+
+		internal PackingRelaxationResult Analyze(List<Fiber> inlFibers, CellBoundary inCBoundary, Grid myGrid,
+			CancellationToken stopToken)
+		{
 			double [] dE = VectorMath.ScalarMultiply(1.0 / nStepsWithoutDamping, strain);
 			inCBoundary.StrainStep = dE;
 			inCBoundary.StrainRate = VectorMath.ScalarMultiply (1.0 / dT, dE);
 			
 			base.CreateNewAnalysis(inlFibers,  inCBoundary, myGrid);
 
-			int n;
-			if (bIncreaseDamping) {
-				n = RunRelaxationStep (dT, nMaxSteps, nStepsPerRecording, nStepsWithoutDamping, dCoeff, perKETol);
-			} else {
-				n = RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, perKETol);
-			}
-			DateTime stopTime = DateTime.Now;
-			duration = stopTime - startTime;
+			bool stoppedEarly;
+			int steps = bIncreaseDamping
+				? RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, nStepsWithoutDamping, dCoeff, perKETol,
+					0.0, stopToken, out stoppedEarly)
+				: RunRelaxationStep(dT, nMaxSteps, nStepsPerRecording, perKETol, 0.0, stopToken, out stoppedEarly);
+			duration = DateTime.Now - startTime;
+			return new PackingRelaxationResult(steps, stoppedEarly);
 		}
 		
 		override public void SetTimeSteps(int nTimeS){

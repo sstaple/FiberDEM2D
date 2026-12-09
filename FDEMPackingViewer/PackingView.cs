@@ -22,8 +22,6 @@ public readonly record struct PackingGrid(PackingBounds Bounds, int Subdivisions
 
 public class PackingView : Control
 {
-    private static readonly Color FiberColor = Color.FromArgb(36, 103, 155);
-    private static readonly Color ProjectionColor = Color.FromArgb(180, 91, 29);
     private readonly ContextMenuStrip menu = new();
     private IReadOnlyList<PackingCircle> circles = Array.Empty<PackingCircle>();
     private PackingBounds? cell;
@@ -46,6 +44,9 @@ public class PackingView : Control
         menu.Items.Add("Copy Image", null, (_, _) => CopyImage());
         ContextMenuStrip = menu;
     }
+
+    protected virtual Color FiberColor => Color.FromArgb(178, 36, 103, 155);
+    protected virtual Color ProjectionColor => Color.FromArgb(145, 180, 91, 29);
 
     [DefaultValue("Open a packing to view it.")]
     public string EmptyMessage { get; set; } = "Open a packing to view it.";
@@ -179,8 +180,8 @@ public class PackingView : Control
         if (ShowPlacementGrid && grid is { } placement)
             DrawGrid(graphics, transform, placement, outline: cell != placement.Bounds);
 
-        using (var projected = new SolidBrush(Color.FromArgb(145, ProjectionColor)))
-        using (var primary = new SolidBrush(Color.FromArgb(178, FiberColor)))
+        using (var projected = new SolidBrush(ProjectionColor))
+        using (var primary = new SolidBrush(FiberColor))
         {
             DrawCircles(graphics, transform, projected, projectedOnly: true);
             DrawCircles(graphics, transform, primary, projectedOnly: false);
@@ -260,7 +261,7 @@ public class PackingView : Control
     {
         int size = LogicalToDeviceUnits(9);
         int textX = left + size + LogicalToDeviceUnits(4);
-        using var swatch = new SolidBrush(color);
+        using var swatch = new SolidBrush(Color.FromArgb(255, color));
         graphics.FillEllipse(swatch, left, (LegendHeight - size) / 2, size, size);
         TextRenderer.DrawText(graphics, text, Font, new Point(textX, LogicalToDeviceUnits(3)), ForeColor,
             TextFormatFlags.NoPadding);
