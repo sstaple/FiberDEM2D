@@ -32,7 +32,6 @@ internal sealed partial class GeneratorForm : Form
     private readonly Button relax = new() { Text = "&Run Relaxation", AutoSize = true, Enabled = false };
     private readonly Button save = new() { Text = "&Save Packing…", AutoSize = true, Enabled = false };
     private readonly ToolStripMenuItem fileMenu = new("&File");
-    private readonly ToolStripMenuItem savePackingItem = new("Save &Packing…") { Enabled = false };
     private readonly TextBox workingFolderDisplay = new()
     {
         ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = SystemColors.Control
@@ -188,6 +187,7 @@ internal sealed partial class GeneratorForm : Form
         {
             var options = ReadOptions();
             pendingSeed = null;
+            latestRun?.Dispose();
             latestRun = null;
             ShowResult(null);
             relax.Enabled = false;
@@ -250,10 +250,11 @@ internal sealed partial class GeneratorForm : Form
         relax.Enabled = true;
         SetStatus("Relaxing the displayed packing…");
         var run = new PackingRun(seeded.Options);
+        bool recordHistory = recordHistoryToggle.Checked;
         RelaxationPlayback playback = StartPlayback(seeded.Packing, seeded.Options.NMaxSteps);
         try
         {
-            await Task.Run(() => run.Relax(seeded.Packing, seeded.Duration, request.Token, playback.ObserveStep));
+            await Task.Run(() => run.Relax(seeded.Packing, seeded.Duration, request.Token, playback.ObserveStep, recordHistory));
             relax.Enabled = false;
             FinishPlayback(run, playback.LastStep);
             ShowRunPreview(run);
@@ -280,11 +281,16 @@ internal sealed partial class GeneratorForm : Form
             string message = run.GenerationError != null ? $"Relaxation failed. {run.GenerationError}" : outcome;
             if (run.MetricsError != null)
                 message += $" Local statistics unavailable. {run.MetricsError}";
-            SetStatus(run.JournalError == null ? message + " Run recorded." :
-                $"{message} Run history could not be saved. {run.JournalError.Message}");
+            message += run.JournalError == null ? " Run recorded." :
+                $" Run log could not be saved. {run.JournalError.Message}";
+            if (run.HistoryError is { } historyError)
+                message += $" Relaxation history could not be recorded. {historyError}";
+            SetStatus(message);
         }
         finally
         {
+            if (!ReferenceEquals(latestRun, run))
+                run.Dispose();
             playbackTimer.Stop();
             currentPlayback = null;
             relaxationStop = null;
@@ -348,7 +354,9 @@ internal sealed partial class GeneratorForm : Form
     {
         var packing = run?.Packing;
         save.Enabled = packing != null;
-        savePackingItem.Enabled = packing != null;
+        exportPackFile.Enabled = packing != null;
+        exportStatistics.Enabled = packing != null;
+        exportRelaxationHistory.Enabled = packing != null && run?.History != null;
         if (packing == null || run == null)
         {
             foreach (Label value in values)
@@ -372,6 +380,7 @@ internal sealed partial class GeneratorForm : Form
     private void ShowPackingPreview(RandomPack? packing, bool isSeed = false)
     {
         preview.ShowPacking(packing, isSeed);
+        exportMenu.Enabled = packing != null;
         var grid = packing?.PlacementGrid;
         gridToggle.Enabled = grid != null;
         gridToggle.Text = grid == null ? "Show Placement Grid" :
@@ -389,8 +398,8 @@ internal sealed partial class GeneratorForm : Form
         {
             ShortcutKeys = Keys.Control | Keys.S
         };
-        savePackingItem.Click += (_, _) => SavePacking();
-        fileMenu.DropDownItems.AddRange([loadInput, saveInput, savePackingItem, new ToolStripSeparator(),
+        AddExportItems();
+        fileMenu.DropDownItems.AddRange([loadInput, saveInput, exportMenu, new ToolStripSeparator(),
             new ToolStripMenuItem("Change &Working Folder…", null, (_, _) => ChangeWorkingFolder())]);
         menu.Items.Add(fileMenu);
         MainMenuStrip = menu;
@@ -449,6 +458,7 @@ internal sealed partial class GeneratorForm : Form
         ];
 
         pendingSeed = null;
+        latestRun?.Dispose();
         latestRun = null;
         relax.Enabled = false;
         ShowResult(null);
@@ -542,6 +552,7 @@ internal sealed partial class GeneratorForm : Form
     private void SetBusy(bool busy)
     {
         settingsTabs.Enabled = !busy;
+        recordHistoryToggle.Enabled = !busy;
         seed.Enabled = !busy;
         fileMenu.Enabled = !busy;
     }
@@ -585,6 +596,7 @@ internal sealed partial class GeneratorForm : Form
     {
         if (disposing)
         {
+            latestRun?.Dispose();
             playbackTimer.Dispose();
             tips.Dispose();
         }

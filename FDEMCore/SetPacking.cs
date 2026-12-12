@@ -570,15 +570,22 @@ namespace FDEMCore
 			RelaxSeededPacking(stopToken, null);
 
 		/// <summary>Relaxes the seed and reports completed steps before starting the next step.</summary>
-		public PackingRelaxationResult RelaxSeededPacking(CancellationToken stopToken, PackingRelaxationObserver observeStep)
+		public PackingRelaxationResult RelaxSeededPacking(CancellationToken stopToken, PackingRelaxationObserver observeStep) =>
+			RelaxSeededPacking(stopToken, observeStep, null, out _);
+
+		/// <summary>Relaxes the seed and optionally samples stress without changing the solver's recording interval.</summary>
+		/// <param name="finalStress">Stress at the retained step, or null if the solver never initialized or no frame observer was supplied.</param>
+		public PackingRelaxationResult RelaxSeededPacking(CancellationToken stopToken, PackingRelaxationObserver observeStep,
+			PackingRelaxationFrameObserver observeFrame, out PackingRelaxationStress? finalStress)
 		{
+			finalStress = null;
 			if (!awaitingRelaxation)
 				throw new InvalidOperationException("Create a seed packing before running relaxation.");
 
 			awaitingRelaxation = false;
 			PackingRelaxationResult result = stopToken.IsCancellationRequested
 				? new PackingRelaxationResult(0, StoppedEarly: true)
-				: RelaxFibers(fiberParams, boundary, stopToken, observeStep);
+				: RelaxFibers(fiberParams, boundary, stopToken, observeStep, observeFrame, out finalStress);
 			if (result.StoppedEarly)
 			{
 				// The last position correction occurs after the solver's contact search.
@@ -602,7 +609,7 @@ namespace FDEMCore
 		{
 			awaitingRelaxation = false;
 			PlaceFibers(fParams, ref cb);
-			RelaxFibers(fParams, cb);
+			RelaxFibers(fParams, cb, CancellationToken.None, null, null, out _);
 		}
 
 		private void PlaceFibers(FiberParameters fParams, ref CellBoundary cb)
@@ -621,10 +628,11 @@ namespace FDEMCore
 		}
 
 		private PackingRelaxationResult RelaxFibers(FiberParameters fParams, CellBoundary cb,
-			CancellationToken stopToken = default, PackingRelaxationObserver observeStep = null)
+			CancellationToken stopToken, PackingRelaxationObserver observeStep, PackingRelaxationFrameObserver observeFrame,
+			out PackingRelaxationStress? finalStress)
 		{
 			Grid grid = SetGrid(2 * fParams.MaxR, fParams.MaxR, cb, new double[6]);
-			return RelaxationStep(lFibers, grid, cb, stopToken, observeStep);
+			return RelaxationStep(lFibers, grid, cb, stopToken, observeStep, observeFrame, out finalStress);
 		}
 
 		protected override void SetNRows(int inNRows){
@@ -636,7 +644,8 @@ namespace FDEMCore
 		//Run Relaxation Analysis
 		//Assign lStoppedFibers postions to RanFibers
 		private PackingRelaxationResult RelaxationStep(List<Fiber> inlRandFibers, Grid inGrid,
-			CellBoundary inCellBoundary, CancellationToken stopToken, PackingRelaxationObserver observeStep)
+			CellBoundary inCellBoundary, CancellationToken stopToken, PackingRelaxationObserver observeStep,
+			PackingRelaxationFrameObserver observeFrame, out PackingRelaxationStress? finalStress)
 		{
 			int nSS = (int)(nMaxSteps/100);
 			double EoM = 1.0;
@@ -671,8 +680,11 @@ namespace FDEMCore
 			//Now, create a new analysis to relax the fibers then run it
 			RelaxationStepAnalysis preLoadAnalysis = new RelaxationStepAnalysis(new double[6], DTscaled, nMaxSteps, nSS, nUndampedSteps,
 			                                                                    increasingDampingCoeff, perKETol, cParams);
-			PackingRelaxationResult result = preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid, stopToken,
-				observeStep == null ? null : step => observeStep(1, step, lStoppedFibers));
+			Func<PackingRelaxationStress> readStress = observeFrame == null ? null : preLoadAnalysis.ReadRelaxationStress;
+			PackingRelaxationResult result = preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid, stopToken, ObservePass(1),
+				observeFrame == null ? null : () => observeFrame(1, 0, lStoppedFibers, readStress));
+			// Stopping clears velocities while leaving the last step's contact forces and stress intact.
+			finalStress = readStress?.Invoke();
 
             //Check that there are no overlaps if that is one of the options
             if (doNotAllowOverlaps && !result.StoppedEarly)
@@ -696,8 +708,9 @@ namespace FDEMCore
 					// A stop request during the overlap check can prevent the retry altogether.
 					PackingRelaxationResult retry = stopToken.IsCancellationRequested
 						? new PackingRelaxationResult(0, StoppedEarly: true)
-						: preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid, stopToken,
-							observeStep == null ? null : step => observeStep(2, step, lStoppedFibers));
+						: preLoadAnalysis.Analyze(lStoppedFibers, cb, inGrid, stopToken, ObservePass(2));
+					if (retry.CompletedSteps > 0)
+						finalStress = readStress?.Invoke();
 					result = new PackingRelaxationResult(result.CompletedSteps + retry.CompletedSteps, retry.StoppedEarly);
 					if (!result.StoppedEarly)
 					{
@@ -761,6 +774,12 @@ namespace FDEMCore
 			//preLoadAnalysis.PlotKE();
 
 			return result;
+
+			Action<int> ObservePass(int pass) => observeStep == null && observeFrame == null ? null : step =>
+			{
+				observeStep?.Invoke(pass, step, lStoppedFibers);
+				observeFrame?.Invoke(pass, step, lStoppedFibers, readStress);
+			};
 		}
 
 		public static void ReadAndSetRandomPackingOptions(string[] temp, RandomPack myRanPack)

@@ -17,6 +17,17 @@ namespace FDEMCore
     /// </summary>
     public delegate void PackingRelaxationObserver(int pass, int completedStep, IReadOnlyList<Fiber> fibers);
 
+    /// <summary>The solver's cell-average stress components in the same order as the batch output.</summary>
+    public readonly record struct PackingRelaxationStress(double S11, double S22, double S33, double S23,
+        double S13, double S12);
+
+    /// <summary>
+    /// Called with the initialized seed (pass 1, step 0) and each completed step.
+    /// Read the current stress only inside the callback and only if the frame is needed.
+    /// </summary>
+    public delegate void PackingRelaxationFrameObserver(int pass, int completedStep, IReadOnlyList<Fiber> fibers,
+        Func<PackingRelaxationStress> readStress);
+
     /// <summary>
     /// Strongly-typed options for generating a random RVE (representative volume element) of fibers.
     /// This mirrors the set of options that can be supplied through the random-RVE input file

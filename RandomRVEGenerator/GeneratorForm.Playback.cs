@@ -10,6 +10,7 @@ namespace RandomRVEGenerator;
 internal sealed partial class GeneratorForm
 {
     private readonly CheckBox livePreviewToggle = new() { Text = "Live preview", AutoSize = true, Checked = true };
+    private readonly CheckBox recordHistoryToggle = new() { Text = "Record relaxation history", AutoSize = true };
     private readonly ProgressBar relaxationProgress = new()
     {
         Size = new Size(144, 14), Anchor = AnchorStyles.None, Margin = new Padding(8, 0, 0, 0),
@@ -33,6 +34,7 @@ internal sealed partial class GeneratorForm
         gridOption.Margin = new Padding(0, 0, 10, 0);
         options.Controls.Add(gridOption);
         options.Controls.Add(HelpBeside(livePreviewToggle, "Live preview", InputHelp.LivePreview));
+        options.Controls.Add(HelpBeside(recordHistoryToggle, "Record relaxation history", InputHelp.RecordInteractiveHistory));
         livePreviewToggle.CheckedChanged += (_, _) =>
         {
             if (currentPlayback is { } playback)

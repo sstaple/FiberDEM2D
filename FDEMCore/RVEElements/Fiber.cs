@@ -274,7 +274,9 @@ namespace FDEMCore
 		 */
 		#endregion
 
-		public double[,] AverageHomogenizedOutOfPlaneStress()
+		public double[,] AverageHomogenizedOutOfPlaneStress() => GetHomogenizedOutOfPlaneStress(clear: true);
+
+		internal double[,] GetHomogenizedOutOfPlaneStress(bool clear)
         {
 			double[,] sumAndAverageOfOOPStress = new double[3, 3];
 
@@ -312,8 +314,8 @@ namespace FDEMCore
 
 			sumAndAverageOfOOPStress = MatrixMath.ScalarMultiply(2.0, sumAndAverageOfOOPStress);
 
-//Now reset the stress
-homogenizedOutOfPlaneStress = new List<double[,]>();
+if (clear)
+    homogenizedOutOfPlaneStress = new List<double[,]>();
 
 return sumAndAverageOfOOPStress;
 }

@@ -31,6 +31,7 @@ namespace FDEMCore
 		protected double initialVolume;
 		protected List<double[,]> homogenizedStressForOutput;
 		protected List<double[,]> homogenizedStrainForOutput;
+		private bool savedStressForCurrentStep;
 		//private double [] kineticEnergy;
 		protected List<SolidObject> lSolidObjects;
 		protected CreateAndUpdateInteractions interactions; //needed this for some output, otherwise should be protected...
@@ -88,6 +89,7 @@ namespace FDEMCore
 			
 			lKinEnergy = new List<double>();
 
+			savedStressForCurrentStep = false;
 			homogenizedStressForOutput = new List<double[,]> { new double[3, 3] };
 			homogenizedStrainForOutput = new List<double[,]> { new double[3, 3] };
 
@@ -364,10 +366,9 @@ namespace FDEMCore
 			//Record all Values if it's one of the steps to be recorded
 			//Store if the number is an interger
 			double j1 = (i / (double)nStepsSkipped);
-			if ((j1 % 1) == 0) {
-				//int k = (int)j1;
-				SaveTimeStep(ref counter); //try this with the current rather than the saved time step
-			}
+			savedStressForCurrentStep = (j1 % 1) == 0;
+			if (savedStressForCurrentStep)
+				SaveTimeStep(ref counter);
 		}
 		
 		protected void SaveTimeStep(ref int iSaved){
@@ -382,21 +383,32 @@ namespace FDEMCore
 			
 		}
 
-		protected void SaveCurrentStress(){
-			//Save Stress/Strain at the time step
-			double[,] intaractionStress = interactions.CurrentContactStress();
+		protected void SaveCurrentStress()
+		{
+			homogenizedStressForOutput.Add(CalculateHomogenizedStress(clearFiberStress: true));
+			double[] strain = cBoundary.CalculteStrain();
+			homogenizedStrainForOutput.Add(MatrixMath.VoigtVectorToTensor(strain));
+		}
+
+		private double[,] CalculateHomogenizedStress(bool clearFiberStress)
+		{
+			double[,] interactionStress = interactions.CurrentContactStress();
 			double[,] fiberStress = new double[3, 3];
-            foreach (Fiber fiber in lFibers)
-            {
-				fiberStress = MatrixMath.Add(fiber.AverageHomogenizedOutOfPlaneStress(), fiberStress);
-			}
+			foreach (Fiber fiber in lFibers)
+				fiberStress = MatrixMath.Add(fiber.GetHomogenizedOutOfPlaneStress(clearFiberStress), fiberStress);
 
-			double[,] totalHomogenizedStress = MatrixMath.Add(fiberStress, intaractionStress);
-			totalHomogenizedStress = MatrixMath.ScalarMultiply(1.0 / initialVolume, totalHomogenizedStress);
+			return MatrixMath.ScalarMultiply(1.0 / initialVolume, MatrixMath.Add(fiberStress, interactionStress));
+		}
 
-			homogenizedStressForOutput.Add(totalHomogenizedStress);
-			double [] str = cBoundary.CalculteStrain();
-			homogenizedStrainForOutput.Add( MatrixMath.VoigtVectorToTensor(str));
+		internal PackingRelaxationStress ReadRelaxationStress()
+		{
+			// A scheduled solver sample already consumed the fibers' out-of-plane stress contributions.
+			double[,] stress = savedStressForCurrentStep
+				? homogenizedStressForOutput[^1]
+				: CalculateHomogenizedStress(clearFiberStress: false);
+			double[] components = MatrixMath.TensorToVoigtVector(stress);
+			return new PackingRelaxationStress(components[0], components[1], components[2],
+				components[3], components[4], components[5]);
 		}
 
 		protected double FindKineticEnergy(){
@@ -798,13 +810,14 @@ namespace FDEMCore
 			Analyze(inlFibers, inCBoundary, myGrid, CancellationToken.None);
 
 		internal PackingRelaxationResult Analyze(List<Fiber> inlFibers, CellBoundary inCBoundary, Grid myGrid,
-			CancellationToken stopToken, Action<int> stepCompleted = null)
+			CancellationToken stopToken, Action<int> stepCompleted = null, Action initialized = null)
 		{
 			double [] dE = VectorMath.ScalarMultiply(1.0 / nStepsWithoutDamping, strain);
 			inCBoundary.StrainStep = dE;
 			inCBoundary.StrainRate = VectorMath.ScalarMultiply (1.0 / dT, dE);
 			
 			base.CreateNewAnalysis(inlFibers,  inCBoundary, myGrid);
+			initialized?.Invoke();
 
 			bool stoppedEarly;
 			int steps = bIncreaseDamping

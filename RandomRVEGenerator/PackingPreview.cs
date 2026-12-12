@@ -26,7 +26,14 @@ internal sealed class PackingPreview : PackingView
             return;
         }
 
-        // Copy positions before the background solver changes the seeded packing.
+        PackingGrid? grid = packing.PlacementGrid is { } placement ?
+            new PackingGrid(new PackingBounds(0, 0, placement.Width, placement.Height), placement.Subdivisions, placement.Inset) :
+            null;
+        SetPacking(new PackingBounds(0, 0, packing.Width, packing.Height), CapturePacking(packing, isSeed), grid);
+    }
+
+    public static IReadOnlyList<PackingCircle> CapturePacking(RandomPack packing, bool isSeed = false)
+    {
         var circles = new List<PackingCircle>(packing.LFibers.Count);
         foreach (Fiber fiber in packing.LFibers)
         {
@@ -43,10 +50,7 @@ internal sealed class PackingPreview : PackingView
             }
         }
 
-        PackingGrid? grid = packing.PlacementGrid is { } placement ?
-            new PackingGrid(new PackingBounds(0, 0, placement.Width, placement.Height), placement.Subdivisions, placement.Inset) :
-            null;
-        SetPacking(new PackingBounds(0, 0, packing.Width, packing.Height), circles, grid);
+        return circles;
     }
 
     public void ShowLiveFrame(IReadOnlyList<PackingCircle> frame) => UpdatePackingCircles(frame);

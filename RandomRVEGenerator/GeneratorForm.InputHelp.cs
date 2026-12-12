@@ -212,6 +212,11 @@ internal sealed partial class GeneratorForm
             "For example, a thickness of 2 µm adds 4 µm to the total height of the exported mesh.\n\n" +
             "Units are length, in the same unit as the fiber radii and cell dimensions.";
 
+        public const string RecordInteractiveHistory =
+            "Before Run Relaxation, check this box to record the initial layout, sampled relaxation steps, and the final layout.\n" +
+            "The recording includes the last completed step if you choose Stop Relaxation. Recording works with Live preview off.\n" +
+            "Use File → Export → Relaxation History to save fiber positions, radii, and cell-average stress components as CSV.";
+
         public const string RecordHistory =
             "Input file key SaveResults. Write sampled relaxation frames to a batch _Pack_All.csv for PlotFDEM.\n" +
             "The file includes fiber positions, contacts, stress, strain, and boundaries.\n" +

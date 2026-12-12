@@ -28,7 +28,10 @@ internal static class RunJournal
         "local_vf_median,local_vf_iqr,fiber_cluster_area_share,matrix_rich_cluster_area_share," +
         "fiber_clusters_per_fiber,matrix_rich_clusters_per_fiber,relaxation_steps";
 
-    public static void Append(string path, PackingRun run)
+    public static void WriteStatistics(string path, PackingRun run) =>
+        File.WriteAllText(path, Header + Environment.NewLine + FormatRow(run));
+
+    private static string FormatRow(PackingRun run)
     {
         var settings = run.Options;
         var packing = run.Packing;
@@ -47,7 +50,12 @@ internal static class RunJournal
             metrics?.FCNumberDensity, metrics?.MRCNumberDensity, run.RelaxationSteps
         ];
 
-        string row = string.Join(",", fields.Select(FormatField)) + Environment.NewLine;
+        return string.Join(",", fields.Select(FormatField)) + Environment.NewLine;
+    }
+
+    public static void Append(string path, PackingRun run)
+    {
+        string row = FormatRow(run);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         using FileStream stream = OpenForAppend(path);

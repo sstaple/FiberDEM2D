@@ -90,6 +90,46 @@ namespace FDEMTests
             Assert.That(packing.LFibers.Select(fiber => fiber.Radius), Is.All.EqualTo(options.FiberRadius));
         }
 
+
+        [TestCase(2)]
+        [TestCase(3)]
+        public void FinalStressMatchesTheStoppedStepWithOrWithoutABatchSample(int stopStep)
+        {
+            var options = new RandomRVEGenerationOptions
+            {
+                NRows = 4,
+                IsNRowsActuallyNFibers = true,
+                SolidBoundaryY = true,
+                SolidBoundaryZ = true,
+                MinSpacingBetweenFibers = 0.4,
+                NMaxSteps = 200,
+                NUndampedSteps = 10,
+                PerKETol = 0
+            };
+            RandomPack packing = RandomRVEGenerationService.SeedPacking(options);
+            double[][] centers = [[1.3, 2.1], [2.5, 2.1], [1.3, 3.3], [2.5, 3.3]];
+            for (int i = 0; i < centers.Length; i++)
+            {
+                Fiber fiber = packing.LFibers[i];
+                fiber.CurrentPosition = [fiber.CurrentPosition[0], centers[i][0], centers[i][1]];
+            }
+
+            using var stop = new CancellationTokenSource();
+            var recorded = new Dictionary<int, PackingRelaxationStress>();
+            PackingRelaxationResult result = packing.RelaxSeededPacking(stop.Token, null,
+                (_, step, _, readStress) =>
+                {
+                    recorded.Add(step, readStress());
+                    if (step == stopStep)
+                        stop.Cancel();
+                }, out PackingRelaxationStress? finalStress);
+
+            Assert.That(result, Is.EqualTo(new PackingRelaxationResult(stopStep, StoppedEarly: true)));
+            Assert.That(recorded[0], Is.EqualTo(default(PackingRelaxationStress)), "The seed uses the solver's initial stress state.");
+            Assert.That(finalStress, Is.EqualTo(recorded[stopStep]));
+            Assert.That(finalStress!.Value.S22, Is.LessThan(0), "The retained step still has compressive contact stress.");
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RelaxationUsesThePreparedFiberInstances(bool solidWalls)
