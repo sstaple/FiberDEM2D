@@ -21,14 +21,14 @@ The Random RVE Generator creates two-dimensional representative volume elements 
 - **Live preview** controls frame updates while the solver runs. **Stop Relaxation** finishes the active step and keeps that packing available for inspection and saving. A stopped packing can still contain overlaps.
 - The dotted rectangle marks the RVE boundary. Darker gray circles are periodic copies of primary fibers at the edges. The placement grid describes the initial seeding, and the solver uses a separate grid for contact detection.
 - The **Statistics** panel reports the requested and achieved nominal fiber fractions, primary fiber count, cell dimensions, median and interquartile range of local fiber fraction, and the area and count statistics for fiber-rich and matrix-rich clusters. Nominal fiber fraction sums the full areas of the primary circles, including each circle's share of any overlapping area. Hover over or click an ⓘ for names, definitions, and applicable units.
-- **File → Save Input File** writes a reusable settings `.txt` file. **Save Packing…** writes the Y and Z centers, radii, periodic images, cell boundary, and primary fiber count to a packing `.csv`. Stopped packing files also record the stop status and step count.
-- The GUI appends relaxation results to `%LOCALAPPDATA%\FiberDEM2D\RandomRVEGenerator\runs-v2.csv`. Its path appears at the bottom of the window. The log records settings, measurements, completed steps, and run status, including `stopped_early`. The packing CSV is saved when you choose **Save Packing…**.
+- **File → Save Input File** writes a reusable settings `.txt` file.
+- The GUI appends relaxation results to `%LOCALAPPDATA%\FiberDEM2D\RandomRVEGenerator\runs-v2.csv`. Its path appears at the bottom of the window. The log records settings, measurements, completed steps, and run status, including `stopped_early`.
 
 ## Export from the preview
 
 Use **File → Export** for the packing shown in the preview.
 
-- **Pack File** writes the packing CSV after relaxation finishes or stops.
+- **Pack File** writes the Y and Z centers, radii, periodic images, cell boundary, and primary fiber count after relaxation finishes or stops. Stopped packing files also record the stop status and step count.
 - **FxT Mesh** exports the displayed seed or relaxed packing, including a packing stopped early. Choose an element family and an output folder. A solid Z boundary allows optional cross-ply layers and a layer thickness. The deck folder contains `nodes.fxt`, `elements.fxt`, and periodic boundary data when available.
 - **Statistics** writes a single CSV row with the current run's settings, measured statistics, run status, and step count.
 - **Relaxation History** writes the seed layout, sampled steps, and the exact final or stopped layout. Before clicking **Run Relaxation**, check **Record relaxation history** beside **Live preview**. For each recorded frame, the packing solver's cell-average stress components (`S11`, `S22`, `S33`, `S23`, `S13`, `S12`) repeat on its fiber rows. If you stop before the solver initializes, stress fields are blank. The export is greyed out for runs made with recording off.
@@ -71,7 +71,7 @@ Use one consistent length unit for fiber radii, cell dimensions, gaps, and layer
 
 ## Input files and batch runs
 
-Use **File → Load Input File** to populate the GUI. A GUI relaxation works on one packing at a time. **Batch & Output** settings apply when the saved input file is passed to the executable.
+Use **File → Load Input File** to populate the GUI. To generate multiple packings using the current settings, choose **File → Run as Batch…**, set the number of repetitions and desired outputs, then click **Run Batch…** and choose a folder. The app creates a new folder for the batch outputs and saves a copy of the input file there. Choose **Apply Settings** to keep the batch settings for **File → Save Input File**.
 
 In a `.txt` file, place `r`, `Vf`, `nRows`, and `nRep` first, in that order. Separate each key and value with a tab. Put optional settings after the four required entries. Start comment lines with `**`, use `True` or `False` for flags, and finish with `*END`.
 

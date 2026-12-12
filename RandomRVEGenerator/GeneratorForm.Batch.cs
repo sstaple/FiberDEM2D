@@ -1,7 +1,10 @@
 #nullable enable
 
 using System;
+using System.Drawing;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using FDEMCore;
 using FDEMCore.FxTMesh.Meshing;
@@ -20,12 +23,14 @@ internal sealed partial class GeneratorForm
     private readonly CheckBox useCrossPly = new() { Text = "Add cross-ply layers", AutoSize = true };
     private readonly NumericUpDown crossPlyThickness = Number(1m, 0.00000001m, decimal.MaxValue, 5, 0.05m);
 
-    private TabPage CreateBatchTab()
+    private readonly TableLayoutPanel batchFields;
+
+    private TableLayoutPanel CreateBatchFields()
     {
         var fields = SettingsFields();
         fields.ColumnStyles[0].Width = 55;
         fields.ColumnStyles[1].Width = 45;
-        AddFullWidth(fields, LabelFor("Used by input-file batch runs."));
+        AddFullWidth(fields, LabelFor("Generate new packings using the current settings."));
         AddInput(fields, "Repetitions", repetitions, InputHelp.Repetitions);
         packingMode.SelectedIndex = 1;
         AddInput(fields, "Packing CSV", packingMode, InputHelp.PackingCsv);
@@ -52,15 +57,137 @@ internal sealed partial class GeneratorForm
         generateMesh.CheckedChanged += (_, _) => UpdateMeshVisibility();
         useCrossPly.CheckedChanged += (_, _) => UpdateMeshVisibility();
         UpdateMeshVisibility();
-        return SettingsTab("Batch && Output", fields);
+        return fields;
 
         void UpdateMeshVisibility()
         {
             SetInputVisibility(familyLabel, meshFamily, generateMesh.Checked);
             crossPlyOption.Visible = generateMesh.Checked;
             SetInputVisibility(thicknessLabel, crossPlyThickness, generateMesh.Checked && useCrossPly.Checked);
-            if (crossPlyThickness.Visible && fields.Parent is TabPage batchTab)
-                batchTab.ScrollControlIntoView(crossPlyThickness);
+            if (crossPlyThickness.Visible && fields.Parent is ScrollableControl container)
+                container.ScrollControlIntoView(crossPlyThickness);
+        }
+    }
+
+    private DialogResult ShowBatchOptions()
+    {
+        var checkboxes = new[] { generateMesh, useCrossPly, saveResults, saveVfStatistics, saveConnectionPlot };
+        bool[] checkedBefore = checkboxes.Select(option => option.Checked).ToArray();
+        decimal priorRepetitions = repetitions.Value;
+        decimal priorThickness = crossPlyThickness.Value;
+        int priorPackingMode = packingMode.SelectedIndex;
+        int priorFamily = meshFamily.SelectedIndex;
+
+        using var dialog = new Form
+        {
+            Text = "Run as Batch",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            AutoScaleMode = AutoScaleMode.Dpi,
+            ClientSize = new Size(440, 390),
+            Padding = new Padding(8)
+        };
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var settings = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        settings.Controls.Add(batchFields);
+        layout.Controls.Add(settings, 0, 0);
+
+        var run = new Button { Text = "&Run Batch…", DialogResult = DialogResult.Yes, AutoSize = true };
+        var apply = new Button { Text = "&Apply Settings", DialogResult = DialogResult.OK, AutoSize = true };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, CausesValidation = false };
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft
+        };
+        actions.Controls.AddRange([cancel, run, apply]);
+        layout.Controls.Add(actions, 0, 1);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = apply;
+        dialog.CancelButton = cancel;
+
+        DialogResult result;
+        try
+        {
+            result = dialog.ShowDialog(this);
+        }
+        finally
+        {
+            settings.Controls.Remove(batchFields);
+        }
+
+        if (result == DialogResult.Cancel)
+        {
+            repetitions.Value = priorRepetitions;
+            crossPlyThickness.Value = priorThickness;
+            packingMode.SelectedIndex = priorPackingMode;
+            meshFamily.SelectedIndex = priorFamily;
+            for (int i = 0; i < checkboxes.Length; i++)
+                checkboxes[i].Checked = checkedBefore[i];
+        }
+
+        return result;
+    }
+
+    private async Task ChooseBatchDestinationAsync()
+    {
+        if (ShowBatchOptions() != DialogResult.Yes)
+            return;
+
+        using var folder = new FolderBrowserDialog
+        {
+            Description = "Choose where to create the batch output folder",
+            UseDescriptionForTitle = true,
+            SelectedPath = workingFolder
+        };
+        if (folder.ShowDialog(this) == DialogResult.OK)
+            await RunBatchAsync(folder.SelectedPath);
+    }
+
+    private async Task RunBatchAsync(string parentFolder)
+    {
+        bool canRelax = relax.Enabled;
+        string? batchFolder = null;
+        try
+        {
+            RandomRVEGenerationOptions options = ReadOptions();
+            options.NRepetitions = (int)repetitions.Value;
+            RandomRVEFileOptions fileOptions = ReadBatchOptions();
+            if (fileOptions.MeshFamily != null && fileOptions.CrossPlyThickness != null && !options.SolidBoundaryZ)
+                throw new InvalidOperationException("Cross-ply layers require a solid Z boundary.");
+
+            RandomRVEInputDocument document = inputDocument ?? RandomRVEInputDocument.Create();
+            string name = inputName ?? "RandomRVEInput.txt";
+            string batchId = Guid.NewGuid().ToString("N")[..8];
+            string folderName = $"Batch_{DateTime.Now:yyyy-MM-dd_HHmmss}_{batchId}";
+            batchFolder = Path.Combine(parentFolder, folderName);
+
+            SetBusy(true);
+            relax.Enabled = false;
+            SetStatus($"Running batch of {options.NRepetitions:N0} packings…");
+            await Task.Run(() =>
+            {
+                Directory.CreateDirectory(batchFolder);
+                document.Save(Path.Combine(batchFolder, name), options, fileOptions);
+                new RandomRVEGeneratorInputFile(name, batchFolder).Initiate();
+            });
+            SetStatus($"Batch finished. Files saved to {batchFolder}");
+        }
+        catch (Exception ex)
+        {
+            string location = Directory.Exists(batchFolder) ? $" Files written so far are in {batchFolder}." : "";
+            SetStatus($"Batch failed.{location}");
+            MessageBox.Show(this, ex.Message + location, "Run as Batch", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+            relax.Enabled = canRelax;
         }
     }
 

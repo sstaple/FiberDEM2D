@@ -30,7 +30,6 @@ internal sealed partial class GeneratorForm : Form
     private readonly CheckBox noOverlaps = new() { Text = "Disallow overlaps", AutoSize = true };
     private readonly Button seed = new() { Text = "S&eed Packing", AutoSize = true };
     private readonly Button relax = new() { Text = "&Run Relaxation", AutoSize = true, Enabled = false };
-    private readonly Button save = new() { Text = "&Save Packing…", AutoSize = true, Enabled = false };
     private readonly ToolStripMenuItem fileMenu = new("&File");
     private readonly TextBox workingFolderDisplay = new()
     {
@@ -106,13 +105,13 @@ internal sealed partial class GeneratorForm : Form
         settingsTabs.TabPages.Add(SettingsTab("Geometry", geometry));
         settingsTabs.TabPages.Add(SettingsTab("Seeding", seeding));
         settingsTabs.TabPages.Add(CreateRelaxationTab());
-        settingsTabs.TabPages.Add(CreateBatchTab());
+        batchFields = CreateBatchFields();
 
         var actions = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(2, 3, 2, 3)
         };
-        foreach (Button action in new[] { seed, relax, save })
+        foreach (Button action in new[] { seed, relax })
         {
             action.Margin = new Padding(1, 3, 1, 3);
             actions.Controls.Add(action);
@@ -177,7 +176,6 @@ internal sealed partial class GeneratorForm : Form
                 await RelaxAsync();
             }
         };
-        save.Click += (_, _) => SavePacking();
         AcceptButton = seed;
     }
 
@@ -353,7 +351,6 @@ internal sealed partial class GeneratorForm : Form
     private void ShowRunResults(PackingRun? run)
     {
         var packing = run?.Packing;
-        save.Enabled = packing != null;
         exportPackFile.Enabled = packing != null;
         exportStatistics.Enabled = packing != null;
         exportRelaxationHistory.Enabled = packing != null && run?.History != null;
@@ -399,7 +396,8 @@ internal sealed partial class GeneratorForm : Form
             ShortcutKeys = Keys.Control | Keys.S
         };
         AddExportItems();
-        fileMenu.DropDownItems.AddRange([loadInput, saveInput, exportMenu, new ToolStripSeparator(),
+        var runBatch = new ToolStripMenuItem("Run as &Batch…", null, async (_, _) => await ChooseBatchDestinationAsync());
+        fileMenu.DropDownItems.AddRange([loadInput, saveInput, runBatch, exportMenu, new ToolStripSeparator(),
             new ToolStripMenuItem("Change &Working Folder…", null, (_, _) => ChangeWorkingFolder())]);
         menu.Items.Add(fileMenu);
         MainMenuStrip = menu;
@@ -597,6 +595,7 @@ internal sealed partial class GeneratorForm : Form
         if (disposing)
         {
             latestRun?.Dispose();
+            batchFields?.Dispose();
             playbackTimer.Dispose();
             tips.Dispose();
         }

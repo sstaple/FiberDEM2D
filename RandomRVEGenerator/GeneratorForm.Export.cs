@@ -45,7 +45,6 @@ internal sealed partial class GeneratorForm
 
         string destination = dialog.FileName;
         SetBusy(true);
-        save.Enabled = false;
         try
         {
             await Task.Run(() => saveCsv(run, destination));
@@ -58,7 +57,6 @@ internal sealed partial class GeneratorForm
         finally
         {
             SetBusy(false);
-            save.Enabled = true;
         }
     }
 
@@ -81,7 +79,6 @@ internal sealed partial class GeneratorForm
         bool canRelax = relax.Enabled;
         SetBusy(true);
         relax.Enabled = false;
-        save.Enabled = false;
         SetStatus("Exporting FxT mesh…");
         try
         {
@@ -97,7 +94,6 @@ internal sealed partial class GeneratorForm
         {
             SetBusy(false);
             relax.Enabled = canRelax;
-            save.Enabled = latestRun?.Packing != null;
         }
     }
 
@@ -121,7 +117,8 @@ internal sealed partial class GeneratorForm
         var fields = SettingsFields();
         fields.Dock = DockStyle.Fill;
         var family = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-        family.Items.AddRange(meshFamily.Items);
+        foreach (MeshChoice elementFamily in meshFamily.Items)
+            family.Items.Add(elementFamily);
         family.SelectedIndex = meshFamily.SelectedIndex;
         AddInput(fields, "Element family", family, InputHelp.MeshFamily);
 

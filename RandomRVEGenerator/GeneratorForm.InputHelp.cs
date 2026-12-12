@@ -199,9 +199,13 @@ internal sealed partial class GeneratorForm
             "Choose the element family below. Cross-ply layers are optional.";
 
         public const string MeshFamily =
-            "Input file key FxTMesh. Selects the triangle and quadrilateral element family used in the exported mesh.\n" +
-            "Types 2 through 5 use their 2D element codes. The 2.5D versions use codes 22 through 25\n" +
-            "and the corresponding 2.5D element names in the deck. Choose the family your FxT analysis requires.";
+            "The family determines how many geometric nodes each element uses.\n\n" +
+            "Type 2 uses 6-node triangles and 8-node quadrilaterals.\n" +
+            "Type 3 uses 6-node triangles and 9-node quadrilaterals.\n" +
+            "Type 4 uses 9-node triangles and 12-node quadrilaterals.\n" +
+            "Type 5 uses 9-node triangles and 16-node quadrilaterals.\n\n" +
+            "The 2.5D variants keep the same mesh node counts and use 2.5D element names in the FxT deck.\n" +
+            "In an input file, use FxTMesh codes 2–5 for 2D and 22–25 for the corresponding 2.5D families.";
 
         public const string CrossPly =
             "Input file key CrossPly. Add a layer to both the bottom and the top of the FxT mesh along Z.\n" +
