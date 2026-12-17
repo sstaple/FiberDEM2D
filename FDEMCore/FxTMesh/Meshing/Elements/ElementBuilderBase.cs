@@ -266,47 +266,48 @@ namespace FDEMCore.FxTMesh.Meshing.Elements
 
         public static Point2D[] BuildMatrixQuad12(Point2D[] fiber1Nodes, Point2D[] fiber2Nodes, bool isEdgeCCW)
         {
-            var q8 = BuildMatrixQuad8(fiber1Nodes, fiber2Nodes, isEdgeCCW);
-            var nodes = new Point2D[12];
+            if (!isEdgeCCW)
+                (fiber1Nodes, fiber2Nodes) = (fiber2Nodes, fiber1Nodes);
 
-            nodes[0] = q8[0];
-            nodes[1] = PointAlong(q8[0], q8[2], 1.0 / 3.0);
-            nodes[2] = PointAlong(q8[0], q8[2], 2.0 / 3.0);
-            nodes[3] = q8[2];
-
-            nodes[4] = PointAlong(q8[2], q8[4], 1.0 / 3.0);
-            nodes[5] = PointAlong(q8[2], q8[4], 2.0 / 3.0);
-            nodes[6] = q8[4];
-
-            nodes[7] = PointAlong(q8[4], q8[6], 1.0 / 3.0);
-            nodes[8] = PointAlong(q8[4], q8[6], 2.0 / 3.0);
-            nodes[9] = q8[6];
-
-            nodes[10] = PointAlong(q8[6], q8[0], 1.0 / 3.0);
-            nodes[11] = PointAlong(q8[6], q8[0], 2.0 / 3.0);
+            // Traverse each four-node fiber arc in reverse along the matrix perimeter.
+            Point2D firstArcEnd = fiber1Nodes[3];
+            Point2D secondArcStart = fiber2Nodes[6];
+            Point2D secondArcEnd = fiber2Nodes[3];
+            Point2D firstArcStart = fiber1Nodes[6];
+            Point2D[] nodes =
+            [
+                firstArcStart, fiber1Nodes[5], fiber1Nodes[4], firstArcEnd,
+                PointAlong(firstArcEnd, secondArcStart, 1.0 / 3.0),
+                PointAlong(firstArcEnd, secondArcStart, 2.0 / 3.0),
+                secondArcStart, fiber2Nodes[5], fiber2Nodes[4], secondArcEnd,
+                PointAlong(secondArcEnd, firstArcStart, 1.0 / 3.0),
+                PointAlong(secondArcEnd, firstArcStart, 2.0 / 3.0)
+            ];
 
             return EnsureCcwQuad12(nodes);
         }
 
         public static Point2D[] BuildMatrixQuad16(Point2D[] fiber1Nodes, Point2D[] fiber2Nodes, bool isEdgeCCW)
         {
-            var q12 = BuildMatrixQuad12(fiber1Nodes, fiber2Nodes, isEdgeCCW);
+            Point2D[] perimeter = BuildMatrixQuad12(fiber1Nodes, fiber2Nodes, isEdgeCCW);
             var nodes = new Point2D[16];
+            perimeter.CopyTo(nodes, 0);
+            nodes[12] = CurvedQuadInteriorPoint(perimeter, 1, 1);
+            nodes[13] = CurvedQuadInteriorPoint(perimeter, 2, 1);
+            nodes[14] = CurvedQuadInteriorPoint(perimeter, 2, 2);
+            nodes[15] = CurvedQuadInteriorPoint(perimeter, 1, 2);
+            return nodes;
+        }
 
-            for (int i = 0; i < 12; i++)
-                nodes[i] = q12[i];
-
-            var c0 = q12[0];
-            var c1 = q12[3];
-            var c2 = q12[6];
-            var c3 = q12[9];
-
-            nodes[12] = BilinearPoint(c0, c1, c2, c3, 1.0 / 3.0, 1.0 / 3.0);
-            nodes[13] = BilinearPoint(c0, c1, c2, c3, 2.0 / 3.0, 1.0 / 3.0);
-            nodes[14] = BilinearPoint(c0, c1, c2, c3, 2.0 / 3.0, 2.0 / 3.0);
-            nodes[15] = BilinearPoint(c0, c1, c2, c3, 1.0 / 3.0, 2.0 / 3.0);
-
-            return EnsureCcwQuad16(nodes);
+        private static Point2D CurvedQuadInteriorPoint(Point2D[] perimeter, int column, int row)
+        {
+            // Blend the actual edge nodes in both directions and subtract the corner blend counted twice.
+            double u = column / 3.0;
+            double v = row / 3.0;
+            Point2D acrossRows = PointAlong(perimeter[column], perimeter[9 - column], v);
+            Point2D acrossColumns = PointAlong(perimeter[12 - row], perimeter[3 + row], u);
+            Point2D corners = BilinearPoint(perimeter[0], perimeter[3], perimeter[6], perimeter[9], u, v);
+            return acrossRows + acrossColumns - corners;
         }
         #endregion
 

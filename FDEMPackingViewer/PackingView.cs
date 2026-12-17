@@ -32,6 +32,7 @@ public class PackingView : Control
     private bool hasProjections;
     private double zoom = 1;
     private PointF offset;
+    private Point? dragPoint;
 
     public PackingView()
     {
@@ -48,6 +49,7 @@ public class PackingView : Control
 
     protected virtual Color FiberColor => Color.FromArgb(178, 36, 103, 155);
     protected virtual Color ProjectionColor => Color.FromArgb(145, 180, 91, 29);
+    protected virtual bool DragToPan => false;
 
     [DefaultValue("Open a packing to view it.")]
     public string EmptyMessage { get; set; } = "Open a packing to view it.";
@@ -109,7 +111,13 @@ public class PackingView : Control
             Math.Max(current.Top, bounds.Top) - bottom);
     }
 
-    private void FitToView()
+    protected void SetViewBounds(PackingBounds? bounds)
+    {
+        extent = bounds;
+        FitToView();
+    }
+
+    public void FitToView()
     {
         zoom = 1;
         offset = PointF.Empty;
@@ -125,8 +133,48 @@ public class PackingView : Control
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        if (e.Button == MouseButtons.Left)
+        if (e.Button == MouseButtons.Left && !DragToPan)
             FitToView();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (!DragToPan || extent == null || e.Button != MouseButtons.Left)
+            return;
+
+        dragPoint = e.Location;
+        Capture = true;
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (dragPoint is not { } previous)
+            return;
+
+        offset.X += e.X - previous.X;
+        offset.Y += e.Y - previous.Y;
+        dragPoint = e.Location;
+        Invalidate();
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && dragPoint != null)
+            Capture = false;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture || dragPoint == null)
+            return;
+
+        dragPoint = null;
+        Cursor = Cursors.Default;
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -184,6 +232,18 @@ public class PackingView : Control
         // The viewport clips at the window edge only. Periodic circles can extend past the cell.
         graphics.SetClip(new Rectangle(0, LegendHeight, ClientSize.Width, ClientSize.Height - LegendHeight),
             CombineMode.Intersect);
+        DrawContent(graphics, transform);
+        graphics.Restore(state);
+
+        if (hasProjections)
+        {
+            int left = DrawLegendItem(graphics, LogicalToDeviceUnits(8), FiberColor, "Fibers");
+            DrawLegendItem(graphics, left + LogicalToDeviceUnits(12), ProjectionColor, "Projected fibers");
+        }
+    }
+
+    protected virtual void DrawContent(Graphics graphics, ViewTransform transform)
+    {
         if (ShowPlacementGrid && grid is { } placement)
             DrawGrid(graphics, transform, placement, outline: cell != placement.Bounds);
 
@@ -203,13 +263,6 @@ public class PackingView : Control
                 new Point((int)rectangle.Right - Font.Height, (int)rectangle.Bottom + 2), ForeColor);
             TextRenderer.DrawText(graphics, "Z", Font,
                 new Point((int)rectangle.Left - Font.Height, (int)rectangle.Top), ForeColor);
-        }
-        graphics.Restore(state);
-
-        if (hasProjections)
-        {
-            int left = DrawLegendItem(graphics, LogicalToDeviceUnits(8), FiberColor, "Fibers");
-            DrawLegendItem(graphics, left + LogicalToDeviceUnits(12), ProjectionColor, "Projected fibers");
         }
     }
 
@@ -292,7 +345,7 @@ public class PackingView : Control
         base.Dispose(disposing);
     }
 
-    private readonly record struct ViewTransform(double Y, double Z, float X, float ScreenY, double Scale)
+    protected readonly record struct ViewTransform(double Y, double Z, float X, float ScreenY, double Scale)
     {
         public PointF ToScreen(double y, double z) =>
             new(X + (float)((y - Y) * Scale), ScreenY - (float)((z - Z) * Scale));

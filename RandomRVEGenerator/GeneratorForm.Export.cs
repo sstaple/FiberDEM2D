@@ -83,8 +83,11 @@ internal sealed partial class GeneratorForm
         SetStatus("Exporting FxT mesh…");
         try
         {
-            string path = await Task.Run(() => WriteFxTDeck(packing, parentFolder, options.Family, options.Thickness,
-                options.IncludeParaView));
+            string path = await Task.Run(() =>
+            {
+                PreparedFxTMesh prepared = options.Preview ?? BuildFxTMesh(packing, options.Parameters);
+                return WriteFxTDeck(prepared, parentFolder, options.IncludeParaView);
+            });
             SetStatus($"FxT mesh saved to {path}");
         }
         catch (Exception ex)
@@ -99,35 +102,36 @@ internal sealed partial class GeneratorForm
         }
     }
 
-    private (FxTElementFamily Family, double? Thickness, bool IncludeParaView)? ChooseFxTExportOptions(RandomPack packing)
+    private FxTExportOptions? ChooseFxTExportOptions(RandomPack packing)
     {
         using var dialog = new Form
         {
             Text = "Export FxT Mesh",
             StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
             MinimizeBox = false,
             MaximizeBox = false,
             ShowInTaskbar = false,
             AutoScaleMode = AutoScaleMode.Dpi,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            MinimumSize = new Size(380, 0),
-            Padding = new Padding(8)
+            ClientSize = new Size(740, 580),
+            MinimumSize = new Size(560, 460),
+            Padding = new Padding(12)
         };
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        dialog.Controls.Add(layout);
 
         var fields = SettingsFields();
         fields.Dock = DockStyle.Fill;
+        layout.Controls.Add(fields, 0, 0);
         var family = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         foreach (MeshChoice elementFamily in meshFamily.Items)
             family.Items.Add(elementFamily);
         family.SelectedIndex = meshFamily.SelectedIndex;
         AddInput(fields, "Element family", family, InputHelp.MeshFamily);
-
-        var diagram = new FxTElementFamilyDiagram();
-        AddFullWidth(fields, diagram);
-        family.SelectedIndexChanged += (_, _) => diagram.ShowFamily((family.SelectedItem as MeshChoice)?.Family);
-        diagram.ShowFamily((family.SelectedItem as MeshChoice)?.Family);
 
         bool solidZ = packing.Boundary.Walls[4].BoundaryType == BoundaryType.Solid;
         using var addCrossPly = new CheckBox { Text = "Add cross-ply layers", AutoSize = true, Checked = useCrossPly.Checked };
@@ -148,43 +152,171 @@ internal sealed partial class GeneratorForm
         var includeParaView = new CheckBox { Text = "Include ParaView file (.vtk)", AutoSize = true };
         AddCheckbox(fields, includeParaView, InputHelp.ParaViewExport);
 
-        var next = new Button { Text = "&Choose Folder…", DialogResult = DialogResult.OK, AutoSize = true };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var guideTab = new TabPage("Element Guide");
+        var previewTab = new TabPage("Mesh Preview");
+        tabs.TabPages.AddRange([guideTab, previewTab]);
+        layout.Controls.Add(tabs, 0, 1);
+
+        var diagram = new FxTElementFamilyDiagram { Dock = DockStyle.Fill };
+        guideTab.Controls.Add(diagram);
+        diagram.ShowFamily((family.SelectedItem as MeshChoice)?.Family);
+
+        var previewLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        previewLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        previewLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        previewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        previewLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        previewTab.Controls.Add(previewLayout);
+
+        var build = new Button { Text = "Build Preview", AutoSize = true, CausesValidation = false };
+        var fit = new Button { Text = "Fit to View", AutoSize = true, Enabled = false };
+        var showNodes = new CheckBox { Text = "Show Nodes", AutoSize = true, Anchor = AnchorStyles.Left, Enabled = false };
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        toolbar.Controls.AddRange([build, fit, showNodes]);
+        previewLayout.Controls.Add(toolbar, 0, 0);
+
+        var meshView = new FxTMeshView { Dock = DockStyle.Fill };
+        previewLayout.Controls.Add(meshView, 0, 1);
+        var previewStatus = new Label { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(6, 4, 6, 4) };
+        previewLayout.Controls.Add(previewStatus, 0, 2);
+
+        var next = new Button { Text = "&Choose Folder…", AutoSize = true, CausesValidation = false };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, CausesValidation = false };
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft,
-            Margin = new Padding(0, 12, 0, 0)
+            Margin = new Padding(0, 8, 0, 0)
         };
         buttons.Controls.AddRange([cancel, next]);
-        AddFullWidth(fields, buttons);
-        dialog.Controls.Add(fields);
+        layout.Controls.Add(buttons, 0, 2);
         dialog.AcceptButton = next;
         dialog.CancelButton = cancel;
 
-        if (dialog.ShowDialog(this) != DialogResult.OK || family.SelectedItem is not MeshChoice choice)
-            return null;
+        PreparedFxTMesh? prepared = null;
+        FxTExportOptions? selected = null;
+        bool previewRequested = false;
+        bool building = false;
 
-        return (choice.Family, solidZ && addCrossPly.Checked ? (double)thickness.Value : null, includeParaView.Checked);
+        FxTMeshParameters? ReadParameters()
+        {
+            if (family.SelectedItem is not MeshChoice choice)
+                return null;
+
+            double? layerThickness = solidZ && addCrossPly.Checked ? (double)thickness.Value : null;
+            return new FxTMeshParameters(choice.Family, layerThickness);
+        }
+
+        void UpdateActions()
+        {
+            fields.Enabled = !building;
+            build.Enabled = !building && family.SelectedItem != null;
+            fit.Enabled = showNodes.Enabled = prepared != null;
+            cancel.Enabled = !building;
+            next.Enabled = !building && family.SelectedItem != null && (!previewRequested || prepared != null);
+        }
+
+        void ClearPreview()
+        {
+            prepared = null;
+            meshView.SetDrawing(null);
+            meshView.EmptyMessage = "Choose Build Preview to mesh the displayed packing.";
+            previewStatus.Text = previewRequested ? "Build a new preview to export with these settings." : "";
+        }
+
+        void MeshSettingsChanged()
+        {
+            ClearPreview();
+            UpdateActions();
+        }
+
+        family.SelectedIndexChanged += (_, _) =>
+        {
+            diagram.ShowFamily((family.SelectedItem as MeshChoice)?.Family);
+            MeshSettingsChanged();
+        };
+        addCrossPly.CheckedChanged += (_, _) => MeshSettingsChanged();
+        thickness.ValueChanged += (_, _) => MeshSettingsChanged();
+        fit.Click += (_, _) => meshView.FitToView();
+        showNodes.CheckedChanged += (_, _) => meshView.ShowNodes = showNodes.Checked;
+
+        build.Click += async (_, _) =>
+        {
+            if (building || !dialog.ValidateChildren() || ReadParameters() is not { } parameters)
+                return;
+
+            previewRequested = true;
+            building = true;
+            ClearPreview();
+            meshView.EmptyMessage = "Building mesh preview…";
+            previewStatus.Text = "";
+            UpdateActions();
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    PreparedFxTMesh mesh = BuildFxTMesh(packing, parameters);
+                    return (Prepared: mesh, Drawing: new FxTMeshView.Drawing(mesh.Mesh, parameters.Family));
+                });
+                prepared = result.Prepared;
+                meshView.SetDrawing(result.Drawing);
+                previewStatus.Text = $"{prepared.Mesh.Elements.Count:N0} elements, {prepared.Mesh.GlobalNodes.Count:N0} nodes. " +
+                    "Scroll to zoom. Drag to pan." +
+                    (parameters.Thickness.HasValue ? " Cross-ply layers are shown in teal." : "");
+            }
+            catch (Exception ex)
+            {
+                meshView.EmptyMessage = "The mesh preview could not be built.";
+                previewStatus.Text = ex.Message;
+                meshView.Invalidate();
+            }
+            finally
+            {
+                building = false;
+                UpdateActions();
+            }
+        };
+
+        next.Click += (_, _) =>
+        {
+            if (building || !dialog.ValidateChildren() || ReadParameters() is not { } parameters ||
+                (previewRequested && prepared == null))
+                return;
+
+            selected = new FxTExportOptions(parameters, includeParaView.Checked, prepared);
+            dialog.DialogResult = DialogResult.OK;
+        };
+        dialog.FormClosing += (_, e) => e.Cancel |= building;
+        UpdateActions();
+        return dialog.ShowDialog(this) == DialogResult.OK ? selected : null;
     }
 
-    private static string WriteFxTDeck(RandomPack packing, string parentFolder, FxTElementFamily family,
-        double? thickness, bool includeParaView)
+    private sealed record FxTMeshParameters(FxTElementFamily Family, double? Thickness);
+    private sealed record PreparedFxTMesh(FEMesh Mesh, CellBoundary Boundary);
+    private sealed record FxTExportOptions(FxTMeshParameters Parameters, bool IncludeParaView, PreparedFxTMesh? Preview);
+
+    private static PreparedFxTMesh BuildFxTMesh(RandomPack packing, FxTMeshParameters parameters)
     {
-        FEMesh mesh = FDEMCore.FxTMesh.FxTMeshGenerator.GenerateFromPack(packing, elementConfig: family);
+        FEMesh mesh = FDEMCore.FxTMesh.FxTMeshGenerator.GenerateFromPack(packing, elementConfig: parameters.Family);
         CellBoundary boundary = packing.Boundary;
-        if (thickness is double layerThickness)
+        if (parameters.Thickness is double layerThickness)
         {
             // Cross-ply meshing expands the boundary dimensions used in the deck.
             boundary = new CellBoundary((double[])boundary.ODimensions.Clone(), boundaryTypes: packing.BoundaryTypes);
-            mesh = CrossPlyMeshAugmenter.AddZCrossPly(mesh, boundary, layerThickness, family);
+            mesh = CrossPlyMeshAugmenter.AddZCrossPly(mesh, boundary, layerThickness, parameters.Family);
         }
 
+        return new PreparedFxTMesh(mesh, boundary);
+    }
+
+    private static string WriteFxTDeck(PreparedFxTMesh prepared, string parentFolder, bool includeParaView)
+    {
         string stagingFolder = Path.Combine(parentFolder, $".fxt-{Guid.NewGuid():N}");
         try
         {
-            FxTInputDeckWriter.WriteMeshDeck(stagingFolder, mesh, boundary);
+            FxTInputDeckWriter.WriteMeshDeck(stagingFolder, prepared.Mesh, prepared.Boundary);
             if (includeParaView)
-                VtkLegacyWriter.WriteUnstructuredMesh(Path.Combine(stagingFolder, "mesh"), mesh);
+                VtkLegacyWriter.WriteUnstructuredMesh(Path.Combine(stagingFolder, "mesh"), prepared.Mesh);
 
             for (int copy = 1; ; copy++)
             {

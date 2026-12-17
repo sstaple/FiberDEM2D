@@ -38,9 +38,9 @@ internal sealed class FxTElementFamilyDiagram : Control
             intervalsPerEdge = builder.GetNNodesPerSideOfElement() - 1;
             triangle = builder.BuildInteriorMatrixTriangle(new(0, 0), new(1, 0), new(0.5, 0.866)).Nodes;
 
-            // The quad builder takes two opposing fiber edges in six-node triangle order.
-            Point2D[] bottom = ElementBuilderBase.BuildMatrixTriangle6(new(0.5, -1), new(1, 0), new(0, 0));
-            Point2D[] top = ElementBuilderBase.BuildMatrixTriangle6(new(0.5, 2), new(0, 1), new(1, 1));
+            // Two straight reference edges use the same node order as the selected family.
+            Point2D[] bottom = builder.BuildInteriorMatrixTriangle(new(0.5, -1), new(1, 0), new(0, 0)).Nodes;
+            Point2D[] top = builder.BuildInteriorMatrixTriangle(new(0.5, 2), new(0, 1), new(1, 1)).Nodes;
             quadrilateral = builder.BuildMatrixQuad(bottom, top, isEdgeCCW: true).Nodes;
             fiberMatrixDetail = new FxTFiberMatrixDetail(builder, quadrilateral);
             AccessibleDescription = $"Triangle with {triangle.Length} nodes. Quadrilateral with {quadrilateral.Length} nodes. " +

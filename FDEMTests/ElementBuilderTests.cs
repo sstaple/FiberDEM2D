@@ -14,6 +14,90 @@ namespace FDEMTests
     {
         private const double Tolerance = 1e-6;
 
+        [TestCase(FxTElementFamily.Type4)]
+        [TestCase(FxTElementFamily.Type5)]
+        [TestCase(FxTElementFamily.Type4_2p5)]
+        [TestCase(FxTElementFamily.Type5_2p5)]
+        public void CubicMatrixQuadsShareTheFullFiberArcsAtNarrowGaps(FxTElementFamily family)
+        {
+            var options = new RandomRVEGenerationOptions
+            {
+                NRows = 36,
+                IsNRowsActuallyNFibers = true,
+                FiberVolumeFraction = 0.28,
+                SolidBoundaryZ = true
+            };
+            RandomPack packing = RandomRVEGenerationService.SeedPacking(options);
+            for (int i = 0; i < packing.LFibers.Count; i++)
+            {
+                Fiber fiber = packing.LFibers[i];
+                fiber.CurrentPosition =
+                [
+                    fiber.CurrentPosition[0],
+                    (i % 6 + 0.45 + 0.035 * (i / 6 % 2)) * packing.Width / 6,
+                    (i / 6 + 0.45 + 0.035 * (i % 6 % 2)) * packing.Height / 6
+                ];
+            }
+
+            Fiber first = packing.LFibers[20];
+            Fiber second = packing.LFibers[21];
+            second.CurrentPosition =
+            [
+                second.CurrentPosition[0],
+                first.CurrentPosition[1] + 2.09 * first.Radius,
+                first.CurrentPosition[2] + 0.11 * first.Radius
+            ];
+
+            using var stop = new System.Threading.CancellationTokenSource();
+            stop.Cancel();
+            packing.RelaxSeededPacking(stop.Token);
+            FEMesh mesh = FDEMCore.FxTMesh.FxTMeshGenerator.GenerateFromPack(packing, elementConfig: family);
+
+            var fiberElements = mesh.Elements.Where(element => element.Phase == ElementPhase.Fiber).ToArray();
+            var matrixQuads = mesh.Elements.Where(element => element.Phase == ElementPhase.Matrix &&
+                element.NodeCount is 12 or 16).ToArray();
+            Assert.That(matrixQuads, Is.Not.Empty);
+            bool foundNarrowGap = false;
+
+            foreach (Element quad in matrixQuads)
+            {
+                var edges = Enumerable.Range(0, 4)
+                    .Select(edge => Enumerable.Range(0, 4).Select(i => quad.Nodes[(edge * 3 + i) % 12]).ToArray())
+                    .ToArray();
+                var neighbors = fiberElements.Where(element =>
+                    edges.Any(edge => edge.SequenceEqual(element.Nodes.Skip(3).Take(4).Reverse()))).ToArray();
+                Assert.That(neighbors, Has.Length.EqualTo(2), $"Matrix quad {quad.Id}");
+
+                Point2D[] left = neighbors[0].Nodes;
+                Point2D[] right = neighbors[1].Nodes;
+                double leftRadius = MathHelper.CalcDistanceBetweenTwoPoints(left[0], left[3]);
+                double rightRadius = MathHelper.CalcDistanceBetweenTwoPoints(right[0], right[3]);
+                double ratio = (leftRadius + rightRadius) / MathHelper.CalcDistanceBetweenTwoPoints(left[0], right[0]);
+                if (ratio < 0.9 || ratio >= 1)
+                    continue;
+
+                foundNarrowGap = true;
+                AssertCubicArc(left, leftRadius);
+                AssertCubicArc(right, rightRadius);
+                foreach (Point2D node in quad.Nodes.Skip(12))
+                {
+                    Assert.That(MathHelper.CalcDistanceBetweenTwoPoints(node, left[0]), Is.GreaterThanOrEqualTo(leftRadius - Tolerance));
+                    Assert.That(MathHelper.CalcDistanceBetweenTwoPoints(node, right[0]), Is.GreaterThanOrEqualTo(rightRadius - Tolerance));
+                }
+            }
+
+            Assert.That(foundNarrowGap, Is.True);
+
+            static void AssertCubicArc(Point2D[] nodes, double radius)
+            {
+                for (int i = 1; i <= 2; i++)
+                {
+                    Point2D expected = ElementBuilderBase.FiberSurfaceArcPoint(nodes[0], nodes[3], nodes[6], radius, i / 3.0);
+                    Assert.That(MathHelper.CalcDistanceBetweenTwoPoints(nodes[3 + i], expected), Is.LessThan(Tolerance));
+                }
+            }
+        }
+
         [Test]
         public void CalculateFiberSurfacePoint_FiberAt00_TwoPointsAt45And135Degrees_ShouldReturnPointAt90Degrees()
         {

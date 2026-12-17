@@ -1140,24 +1140,7 @@ namespace FDEMCore.FxTMesh.Meshing
             var fiber2Nodes = BuildBoundaryFiberElement(ShiftPoint(pos2, periodicShift), fiber2NodeOrigProjected,
                 fiber2NodeProj, fiber2.Radius, pair.ProjectionDirection);
             */
-            //Now do the quad points
-            var fiber2NodesForQuad = (Point2D[])fiber2Nodes.Clone();
-
-            double currentPairing =
-                DistanceSquared(fiber1Nodes[2], fiber2NodesForQuad[4]) +
-                DistanceSquared(fiber1Nodes[4], fiber2NodesForQuad[2]);
-
-            double swappedPairing =
-                DistanceSquared(fiber1Nodes[2], fiber2NodesForQuad[2]) +
-                DistanceSquared(fiber1Nodes[4], fiber2NodesForQuad[4]);
-
-            /*if (swappedPairing < currentPairing)
-            {
-                (fiber2NodesForQuad[2], fiber2NodesForQuad[4]) =
-                    (fiber2NodesForQuad[4], fiber2NodesForQuad[2]);
-            }*/
-
-            var matrixResult = _elementBuilder.BuildMatrixQuad(fiber1Nodes, fiber2NodesForQuad, true);
+            var matrixResult = _elementBuilder.BuildMatrixQuad(fiber1Nodes, fiber2Nodes, true);
             AddElement(ElementPhase.Matrix, matrixResult);
         }
 
@@ -1208,18 +1191,13 @@ namespace FDEMCore.FxTMesh.Meshing
             var fiber2Nodes = fiber2Result.Nodes;
 
             // Check for zero thickness (overlap)
-            var thicknessCheck = new Point2D(
-                fiber1Nodes[3].X - fiber1Nodes[2].X,
-                fiber1Nodes[3].Y - fiber1Nodes[2].Y);
-            double thickness = Math.Abs(thicknessCheck.X) + Math.Abs(thicknessCheck.Y);
-
-            if (thickness < 1e-5)
-                return; // Skip zero-thickness elements
+            if (HasCollapsedFiberArc(fiber1Nodes))
+                return;
 
             // Adjust middle nodes if fibers are too close
-           (fiber1Nodes, fiber2Nodes) = ChangeMiddleNodeIfFibersAreTooClose(
-              fiber1Nodes, fiber2Nodes, fiber1.Radius, fiber2.Radius);
-           
+            (fiber1Nodes, fiber2Nodes) = AdjustFiberMidpointsForClosePair(
+                fiber1Nodes, fiber2Nodes, fiber1.Radius, fiber2.Radius);
+
             // Build and add the two fiber elements
             AddElement(ElementPhase.Fiber, new ElementBuildResult(fiber1Result.ElementName, fiber1Nodes));
             AddElement(ElementPhase.Fiber, new ElementBuildResult(fiber2Result.ElementName, fiber2Nodes));
@@ -1262,13 +1240,8 @@ namespace FDEMCore.FxTMesh.Meshing
             var fiberNodes = fiberResult.Nodes;
 
             // Check for zero thickness (overlap)
-            var thicknessCheck = new Point2D(
-                fiberNodes[3].X - fiberNodes[2].X,
-                fiberNodes[3].Y - fiberNodes[2].Y);
-            double thickness = Math.Abs(thicknessCheck.X) + Math.Abs(thicknessCheck.Y);
-
-            if (thickness < 1e-5)
-                return; // Skip zero-thickness elements
+            if (HasCollapsedFiberArc(fiberNodes))
+                return;
 
             // Build and add the single fiber element
             AddElement(ElementPhase.Fiber, fiberResult);
@@ -1306,19 +1279,13 @@ namespace FDEMCore.FxTMesh.Meshing
             var fiber2Nodes = fiber2Result.Nodes;
 
             // Check for zero thickness
-            var thicknessCheck = new Point2D(
-                fiber1Nodes[3].X - fiber1Nodes[2].X,
-                fiber1Nodes[3].Y - fiber1Nodes[2].Y);
-            double thickness = Math.Abs(thicknessCheck.X) + Math.Abs(thicknessCheck.Y);
-
-            if (thickness < 1e-5)
+            if (HasCollapsedFiberArc(fiber1Nodes))
                 return;
 
             // Adjust middle nodes if fibers are too close
-            (fiber1Nodes, fiber2Nodes) = ChangeMiddleNodeIfFibersAreTooClose(
+            (fiber1Nodes, fiber2Nodes) = AdjustFiberMidpointsForClosePair(
                 fiber1Nodes, fiber2Nodes, fiber1.Radius, fiber2.Radius);
 
-            // Determine matrix element node order (creates 8-node quad connecting the two fibers)
             var matrixResult = _elementBuilder.BuildMatrixQuad(fiber1Nodes, fiber2Nodes, isEdgeCCW);
             AddElement(ElementPhase.Matrix, matrixResult);
         }
@@ -1573,13 +1540,24 @@ namespace FDEMCore.FxTMesh.Meshing
                 return false;
         }
 
+        private static bool HasCollapsedFiberArc(Point2D[] nodes)
+        {
+            int start = nodes.Length / 3;
+            Point2D delta = nodes[start + 1] - nodes[start];
+            return Math.Abs(delta.X) + Math.Abs(delta.Y) < 1e-5;
+        }
+
         /// <summary>
-        /// Adjusts the middle nodes of fiber elements if fibers are too close together.
+        /// Moves quadratic fiber arc midpoints onto the line between close fiber centers.
         /// Based on MATLAB FE_Mesh.ChangeMiddleNodeIfFibersAreTooClose (lines 967-999).
         /// </summary>
-        private (Point2D[] fiber1Nodes, Point2D[] fiber2Nodes) ChangeMiddleNodeIfFibersAreTooClose(
+        private (Point2D[] fiber1Nodes, Point2D[] fiber2Nodes) AdjustFiberMidpointsForClosePair(
             Point2D[] fiber1Nodes, Point2D[] fiber2Nodes, double radius1, double radius2)
         {
+            // Cubic arcs have two interior samples. Keep their even spacing and both corner nodes.
+            if (fiber1Nodes.Length != 6)
+                return (fiber1Nodes, fiber2Nodes);
+
             double distanceBetweenFibers = MathHelper.CalcDistanceBetweenTwoPoints(fiber1Nodes[0], fiber2Nodes[0]);
             double sumOfRadii = radius1 + radius2;
             double ratio = sumOfRadii / distanceBetweenFibers;
