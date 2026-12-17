@@ -20,19 +20,15 @@ namespace FDEMCore.FxTMesh.IO
     /// 
     /// 2. *_mesh.vtk: Complete finite element mesh with all elements
     ///    - CELL_DATA fields:
-    ///      * element_phase: 0=Matrix, 1=Fiber
+    ///      * element_phase: 0=Matrix, 1=Fiber, 2=Composite
     ///      * element_id: Unique element ID
-    ///      * element_type: 0=Interior triangle (3-node matrix), 
-    ///                      1=Fiber element (6-node curved triangle), 
-    ///                      2=Matrix quad (8-node connecting fibers),
-    ///                      3=Matrix triangle (6-node fiber-boundary)
     ///      * element_nodes: Number of nodes in element
     ///    - POINT_DATA fields:
     ///      * node_label: Global node index
     /// 
     /// Visualization Tips:
     /// - Color by 'element_phase' to see fiber vs matrix regions
-    /// - Color by 'element_type' to distinguish element categories
+    /// - Color by 'element_nodes' to distinguish node counts
     /// - Use 'Extract Surface' filter to see boundary
     /// - Use 'Glyph' filter with 'node_label' to show node numbers
     /// </summary>
@@ -150,7 +146,7 @@ namespace FDEMCore.FxTMesh.IO
             // Write cell data (element phase)
             sw.WriteLine($"CELL_DATA {mesh.Elements.Count}");
 
-            // Element phase (0 = Matrix, 1 = Fiber)
+            // Element phase (0 = Matrix, 1 = Fiber, 2 = Composite)
             sw.WriteLine("SCALARS element_phase int 1");
             sw.WriteLine("LOOKUP_TABLE default");
             foreach (var elem in mesh.Elements)
@@ -195,7 +191,7 @@ namespace FDEMCore.FxTMesh.IO
                 if (Math.Sqrt(dx * dx + dy * dy) < 1e-10)
                     return i;
             }
-            return -1; // not found
+            throw new InvalidOperationException($"The VTK element references a node outside the mesh at {node}.");
         }
 
         private static int GetVTKType(Element elem)
@@ -208,18 +204,17 @@ namespace FDEMCore.FxTMesh.IO
 
                 "2DT6" or "2P5DT7" => 22,
 
-                "2DT9" or "2P5DT10" => 69,   // fallback/check later if ParaView supports this
+                // These incomplete cubic elements are represented by their ordered perimeter nodes.
+                "2DT9" or "2P5DT10" or "2DQ12" or "2P5DQ13" => 7,
 
                 "2DQ4" or "2P5DQ5" => 9,
-                "2DQ6" or "2P52DQ7" => 9,    // fallback visualization only
+                "2DQ6" or "2P5DQ7" or "2P52DQ7" => 7,
 
                 "2DQ8" or "2P5DQ9" => 23,
 
                 "2DQ9" or  "2P5DQ10"=> 28,
 
-                "2DQ12" or "2P5DQ13"=> 70,   // fallback/check later
-
-                "2DQ16" or "2P5DQ17"=> 70,   // fallback/check later
+                "2DQ16" or "2P5DQ17" => 70,
 
                 _ => throw new NotSupportedException($"No VTK type for {elem.ElementName}")
             };
@@ -243,8 +238,26 @@ namespace FDEMCore.FxTMesh.IO
                 "2DQ9" => new[] { 0, 2, 4, 6, 1, 3, 5, 7, 8 },
                 "2P5DQ10" => new[] { 0, 2, 4, 6, 1, 3, 5, 7, 8 },
 
+                "2DQ16" or "2P5DQ17" => GetCubicQuadOrder(elem),
+
                 _ => Enumerable.Range(0, elem.NodeCount).ToArray()
             };
+        }
+
+        private static int[] GetCubicQuadOrder(Element element)
+        {
+            // VTK orders the corners first, then edges in axis order and the interior in rows.
+            int[] order = [0, 3, 6, 9, 1, 2, 4, 5, 8, 7, 11, 10, 12, 13, 15, 14];
+            if (element.Phase == ElementPhase.Composite)
+            {
+                // A cross-ply layer can reverse its perimeter while constructing the interior along the original axes.
+                Point2D[] nodes = element.Nodes;
+                var expected = ElementBuilderBase.BilinearPoint(nodes[0], nodes[3], nodes[6], nodes[9], 2.0 / 3, 1.0 / 3);
+                if (ElementBuilderBase.DistanceSquared(expected, nodes[15]) < ElementBuilderBase.DistanceSquared(expected, nodes[13]))
+                    (order[13], order[14]) = (order[14], order[13]);
+            }
+
+            return order;
         }
 
         private static string Form(string s) => s.Replace(",", "."); // defensive if culture changes

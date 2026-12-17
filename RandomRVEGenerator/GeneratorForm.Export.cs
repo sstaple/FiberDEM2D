@@ -6,6 +6,7 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FDEMCore;
+using FDEMCore.FxTMesh.IO;
 using FDEMCore.FxTMesh.Meshing;
 using FxTMeshGenerator.IO;
 
@@ -82,7 +83,8 @@ internal sealed partial class GeneratorForm
         SetStatus("Exporting FxT mesh…");
         try
         {
-            string path = await Task.Run(() => WriteFxTDeck(packing, parentFolder, options.Family, options.Thickness));
+            string path = await Task.Run(() => WriteFxTDeck(packing, parentFolder, options.Family, options.Thickness,
+                options.IncludeParaView));
             SetStatus($"FxT mesh saved to {path}");
         }
         catch (Exception ex)
@@ -97,7 +99,7 @@ internal sealed partial class GeneratorForm
         }
     }
 
-    private (FxTElementFamily Family, double? Thickness)? ChooseFxTExportOptions(RandomPack packing)
+    private (FxTElementFamily Family, double? Thickness, bool IncludeParaView)? ChooseFxTExportOptions(RandomPack packing)
     {
         using var dialog = new Form
         {
@@ -122,6 +124,11 @@ internal sealed partial class GeneratorForm
         family.SelectedIndex = meshFamily.SelectedIndex;
         AddInput(fields, "Element family", family, InputHelp.MeshFamily);
 
+        var diagram = new FxTElementFamilyDiagram();
+        AddFullWidth(fields, diagram);
+        family.SelectedIndexChanged += (_, _) => diagram.ShowFamily((family.SelectedItem as MeshChoice)?.Family);
+        diagram.ShowFamily((family.SelectedItem as MeshChoice)?.Family);
+
         bool solidZ = packing.Boundary.Walls[4].BoundaryType == BoundaryType.Solid;
         using var addCrossPly = new CheckBox { Text = "Add cross-ply layers", AutoSize = true, Checked = useCrossPly.Checked };
         using var thickness = Number(Math.Max(crossPlyThickness.Value, 0.00000001m), 0.00000001m, decimal.MaxValue,
@@ -137,6 +144,9 @@ internal sealed partial class GeneratorForm
         {
             AddFullWidth(fields, LabelFor("Cross-ply layers require a solid Z boundary."));
         }
+
+        var includeParaView = new CheckBox { Text = "Include ParaView file (.vtk)", AutoSize = true };
+        AddCheckbox(fields, includeParaView, InputHelp.ParaViewExport);
 
         var next = new Button { Text = "&Choose Folder…", DialogResult = DialogResult.OK, AutoSize = true };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
@@ -154,10 +164,11 @@ internal sealed partial class GeneratorForm
         if (dialog.ShowDialog(this) != DialogResult.OK || family.SelectedItem is not MeshChoice choice)
             return null;
 
-        return (choice.Family, solidZ && addCrossPly.Checked ? (double)thickness.Value : null);
+        return (choice.Family, solidZ && addCrossPly.Checked ? (double)thickness.Value : null, includeParaView.Checked);
     }
 
-    private static string WriteFxTDeck(RandomPack packing, string parentFolder, FxTElementFamily family, double? thickness)
+    private static string WriteFxTDeck(RandomPack packing, string parentFolder, FxTElementFamily family,
+        double? thickness, bool includeParaView)
     {
         FEMesh mesh = FDEMCore.FxTMesh.FxTMeshGenerator.GenerateFromPack(packing, elementConfig: family);
         CellBoundary boundary = packing.Boundary;
@@ -172,6 +183,8 @@ internal sealed partial class GeneratorForm
         try
         {
             FxTInputDeckWriter.WriteMeshDeck(stagingFolder, mesh, boundary);
+            if (includeParaView)
+                VtkLegacyWriter.WriteUnstructuredMesh(Path.Combine(stagingFolder, "mesh"), mesh);
 
             for (int copy = 1; ; copy++)
             {

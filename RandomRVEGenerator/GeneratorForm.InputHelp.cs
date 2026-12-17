@@ -207,6 +207,10 @@ internal sealed partial class GeneratorForm
             "The 2.5D variants keep the same mesh node counts and use 2.5D element names in the FxT deck.\n" +
             "In an input file, use FxTMesh codes 2–5 for 2D and 22–25 for the corresponding 2.5D families.";
 
+        public const string ParaViewExport =
+            "Writes mesh.vtk alongside the FxT deck for viewing in ParaView. The file includes any cross-ply layers in the export.\n" +
+            "Color by element_phase to distinguish the matrix, fibers, and cross-ply layers.";
+
         public const string CrossPly =
             "Input file key CrossPly. Add a layer to both the bottom and the top of the FxT mesh along Z.\n" +
             "Mesh export must be on and the Z boundary must be Solid. Set the thickness of each layer below.";
